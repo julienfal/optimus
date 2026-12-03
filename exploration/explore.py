@@ -103,6 +103,7 @@ DEFAULTS = dict(
     goal_tolerance_m=1.0,
     goto_tolerance_m=0.4,    # a robot sent to a point by hand stops this close to it
     patience_s=25.0,         # robot time without getting closer before a zone is given up
+    absent_after_s=10.0,     # a robot without a scan for this long no longer counts for the others
     radius_m=60.0,           # nothing is explored farther than this from the origin
     origin=None,             # centre of the area [x, y]; by default where the first robot started
     patrol=False,            # once everything is explored, keep making rounds of the area
@@ -563,6 +564,8 @@ def passages(grid, robots, owners, config):
         if k in owners:
             here = [robot['pose'][:2]] if robot['pose'] else []
             own[k] = passage_ages(grid, here, [0.0]*len(here), robot.get('half_width_m') or radius_m)
+        if robot.get('absent'):
+            continue                          # gone silent: whatever stands where it was is on the map
         if len(robots) == 1 and owners == [k]:
             continue                          # alone on the map: nobody sees its body
         points = [point[:2] for point in robot.get('trail') or ()]
@@ -594,6 +597,25 @@ def passages(grid, robots, owners, config):
                 mask |= passed <= 0
         others[robot['id']] = mask
     return limits, others
+
+
+def absent_robots(workers, robots, now, after_s):
+    """The robots that have gone silent: {robot id: seconds since its last scan}, for
+    those whose last scan (`completed_at` of its worker, time.monotonic()) is older than
+    `after_s`; their entry in `robots` (same order as `workers`) is marked `absent`.
+    Such a robot may have been switched off, carried away, or still stand there: nobody
+    knows. So it no longer counts for the others: its body is not kept off their map
+    (their own lidar says what stands there), the place it was at does not bar their
+    routes, and it claims no zone. Its map stays: walls do not leave with it. Seen on
+    3 Dec 2026: the Scout's computer went silent next to the Patrol's start, and for
+    eleven minutes the Patrol could not be sent past a disc of 1.3 m around that place."""
+    absent = {}
+    for worker, robot in zip(workers, robots):
+        seen_at = getattr(worker, 'completed_at', None)
+        if seen_at is not None and now-seen_at > after_s:
+            absent[robot['id']] = now-seen_at
+            robot['absent'] = True
+    return absent
 
 
 def void_mask(grid, drops, keep_m):
@@ -702,7 +724,7 @@ def build_map(columns, cell, robots, config, origin=None, blocked=(), memory=Non
         radius_m = robot.get('radius_m') or config['robot_radius_m']
         if trail.any():
             driven |= dilate(trail, radius_m/cell)
-        if robot['pose']:
+        if robot['pose'] and not robot.get('absent'):
             grid.stamp(driven, *robot['pose'][:2], radius_m+0.35)
             # Its own LiDAR's blind disc when its entry gives one (robots of two kinds).
             grid.stamp(assumed, *robot['pose'][:2], robot.get('blind_radius_m') or config['blind_radius_m'])
@@ -1270,6 +1292,8 @@ class Task:
 
 
 class Explorer:
+    absent = {}               # robot id -> seconds without a scan (absent_robots); replaced at each plan
+
     def __init__(self, workers, config=None):
         self.config = {**DEFAULTS, **(config or {})}
         self.workers = workers
@@ -1564,6 +1588,12 @@ class Explorer:
                                    half_width_m=half_width_m, columns=index,
                                    blind_radius_m=worker.config.get('blind_radius_m')))
         now = time.monotonic()
+        absent = absent_robots(aligned, robots, now, config['absent_after_s'])
+        for robot in set(absent) ^ set(self.absent):
+            self.workers[robot].note(f"muet depuis {absent[robot]:.0f} s : ne compte plus pour les autres robots "
+                                     '(ni son corps, ni sa zone)' if robot in absent
+                                     else 'de nouveau reçu : compte de nouveau pour les autres robots')
+        self.absent = absent
         self.blocked = self.marks_left(now)
         if self.origin is None:
             first = next((r['pose'] for r in robots if r['id'] in self.tasks and r['pose']), None)
@@ -1631,7 +1661,8 @@ class Explorer:
                 cost = view.cost
                 # Every other robot of the scene, those another Optimus drives too (their
                 # body is kept off the map: without this a route could go through them).
-                others = [other for other in robots if other['id'] != task.id and other['pose']]
+                others = [other for other in robots
+                          if other['id'] != task.id and other['pose'] and not other.get('absent')]
                 if others:
                     cost = cost.copy()
                     keep = np.ones(cost.shape, dtype=bool)
@@ -2170,11 +2201,12 @@ class Explorer:
 
     def heading_elsewhere(self, workers):
         """Where the robots another Optimus drives are heading: [(robot id, (x, y))],
-        as that Optimus says with their map. One that no longer answers claims nothing."""
+        as that Optimus says with their map. One that no longer answers claims nothing,
+        nor one whose robot has gone silent (absent_robots)."""
         goals = []
         for worker in workers:
             status = getattr(worker, 'task_status', None)
-            if status is None or worker.error:
+            if status is None or worker.error or worker.config['id'] in self.absent:
                 continue
             task = status()
             if task.get('busy') and task.get('goal'):
@@ -2209,6 +2241,8 @@ class Explorer:
         # planned around, and waiting for one another would freeze them all.
         fleet = [(x, y)]
         for other in self.workers.values():
+            if other.config.get('id') in self.absent:
+                continue          # gone silent: what moves where it was is not that robot
             with other.state_lock:
                 if other.pose:
                     fleet.append(other.pose[:2])

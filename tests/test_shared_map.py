@@ -357,7 +357,7 @@ class TwoOptimusTests(unittest.TestCase):
         workers = [worker('a', going), worker('b', dict(busy=False, goal=[1.0, 1.0, 0.0])),
                    worker('c', going, 'Carte distante injoignable'), worker('d', dict(busy=True, goal=None)),
                    SimpleNamespace(config=dict(id='driven here'), error='')]
-        self.assertEqual(Explorer.heading_elsewhere(None, workers), [('a', (4.0, 2.0))])
+        self.assertEqual(Explorer.heading_elsewhere(Explorer.__new__(Explorer), workers), [('a', (4.0, 2.0))])
 
     def test_a_map_its_optimus_already_placed_is_not_compared_here(self):
         rows = np.zeros((600, 12), dtype=np.float32)

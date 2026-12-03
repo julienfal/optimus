@@ -368,6 +368,7 @@ suivre) ; rien n'a encore roulé sur le vrai robot.
 | `zone_m`, `separation_m` | 4 ; 6 | taille des zones, distance entre objectifs |
 | `inspect_radius_m` | 3 | rayon tenu pour inspecté autour du trajet |
 | `patience_s` | 25 | temps sans progrès avant abandon d'une zone, ou d'un point donné à la main |
+| `absent_after_s` | 10 | un robot sans scan depuis ce temps ne compte plus pour les autres : son corps n'est plus retiré de leur carte (leur LiDAR dit ce qui s'y trouve), l'endroit où il était ne barre plus leurs trajets, il ne réserve plus de zone. Sa carte reste. Vu le 3 déc. 2026 : le Scout muet à côté du départ du Patrol, et le Patrol arrêté devant un disque de 1,3 m que la carte montrait libre |
 | `goto_tolerance_m` | 0,4 | distance à laquelle un robot envoyé à la main s'arrête de son point |
 | `local_scans`, `local_radius_m` | 15 ; 10 | vue de chaque robot : nombre de ses derniers scans qui la font, et rayon autour de lui ; rayon 0 : la carte commune seule |
 | `standing_s` | 3 | carte commune : ce qu'un robot a vu tenir quelque part y figure ce temps-là après son dernier retour ; ensuite seul ce qui est resté 2 s est gardé |
