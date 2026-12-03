@@ -50,6 +50,7 @@
     "speed_mps": 0.6,
     "giveway_min_height_m": 0.9,
     "radius_m": 30,
-    "blind_radius_m": 3.0
+    "blind_radius_m": 3.0,
+    "patrol": true
   }
 }
