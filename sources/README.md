@@ -103,6 +103,26 @@ commune demande donc trois choses.
    deux poses et le sol sous les deux sont connus, sa carte est posée dans le repère de
    l'autre (hauteur comprise : même sol sous les deux). Les robots doivent être en place
    **au lancement de cet Optimus** ; leur odométrie peut avoir démarré n'importe où.
+
+   **Sans mètre ruban** : `"beside": {"robot": "patrol"}`, sans `"offset"`. La place est
+   alors cherchée sur les deux cartes elles-mêmes (`perception/consistency.py`, `locate`) :
+   le robot est d'abord supposé posé sur l'autre, puis tous les caps (de 2° en 2°) et tous
+   les décalages jusqu'à 15 m sont essayés, et le meilleur est affiné comme à l'étape 3.
+   Une place n'est retenue que si elle est nette : la moitié au moins des cases d'obstacle
+   du robot tombent sur celles de l'autre carte, et 10 points de mieux que partout ailleurs
+   (à plus de 1,5 m, ou tourné de plus de 10°). Sinon rien n'est posé, le robot reste « Pas
+   encore placé » et ne roule pas ; la recherche reprend toutes les 5 s, à mesure que les
+   cartes grandissent (une demi-seconde par essai), et dit ce qu'elle trouve (« rien de net
+   (meilleur essai 60 % en commun, un autre endroit à 55 %) »). Une fois la place trouvée,
+   la ligne affichée donne l'`"offset"` équivalent, à recopier si on veut le figer. Poser
+   les robots près l'un de l'autre aide : ils voient alors les mêmes choses. Une halle qui
+   se répète (des poteaux tous les 1,5 m) ou qui se ressemble une fois retournée ne donne
+   pas de place nette : donner alors `"offset"`. Tant qu'un robot n'est pas placé, sa carte
+   n'entre pas dans la carte commune. Essayé en simulation (deux robots à 12 m : placé à
+   0,1 m du vrai après 30 s) et, hors ligne, sur les deux cartes réelles du 3 déc. 2026
+   (robots à 6 m, face à face) : la bonne place arrive en tête (58 %), mais une autre,
+   1,5 m plus loin dans l'allée, fait 54 % — pas assez net, elle aurait été refusée. Pas
+   encore essayé en direct sur les robots réels.
 3. **Laisser les cartes s'ajuster.** Toutes les `recheck_s` (20 s), les cartes sont
    comparées deux à deux ; un écart vu deux fois de suite déplace la carte du robot local
    sur celle de référence. La comparaison rattrape 3 m et 12° autour du robot, au

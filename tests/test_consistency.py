@@ -126,6 +126,65 @@ class RegisterTests(unittest.TestCase):
         self.assertIsNone(C.register(empty, empty, np.zeros((500, 2)), (0, 0)))
 
 
+def columns_of(points, cell=0.25):
+    """An elevation column table whose obstacle cells are those of `points` (N×2, metres)."""
+    cells = np.unique(np.floor(np.asarray(points)/cell).astype(np.int32), axis=0)
+    table = np.zeros((len(cells), 9), dtype=np.float32)
+    table[:, :2] = cells
+    table[:, 3], table[:, 4] = 10, 5
+    return table
+
+
+def wall(a, b, step=0.1):
+    count = int(math.dist(a, b)/step)+1
+    return np.linspace(a, b, count)
+
+
+class LocateTests(unittest.TestCase):
+    """A robot's place on another robot's map, when nobody has measured it."""
+
+    def hall(self):
+        # A hall of 12 m by 7 m with a recess, a pillar and a crate: nothing looks the same turned round.
+        parts = [wall((0, 0), (12, 0)), wall((12, 0), (12, 7)), wall((12, 7), (5, 7)), wall((5, 7), (5, 9)),
+                 wall((5, 9), (0, 9)), wall((0, 9), (0, 0)), wall((3, 3), (3.6, 3)), wall((3.6, 3), (3.6, 3.6)),
+                 wall((8, 4.5), (9.5, 4.5)), wall((9.5, 4.5), (9.5, 5.2))]
+        return np.vstack(parts)
+
+    def seen_from(self, points, yaw, x, y):
+        """The same points in the frame of a robot whose odometry started at (x, y), turned by `yaw`."""
+        c, s = math.cos(yaw), math.sin(yaw)
+        return (points-[x, y]) @ np.array([[c, -s], [s, c]])
+
+    def test_the_place_is_found_at_any_heading_without_a_first_guess(self):
+        hall = self.hall()
+        for degrees, start in ((140.0, (7.0, 2.0)), (-35.0, (2.5, 6.0)), (180.0, (9.0, 3.0))):
+            yaw = math.radians(degrees)
+            other = columns_of(self.seen_from(hall, yaw, *start))
+            # The other robot is taken to stand on the reference robot, at (4, 2): 3 to 5 m from the truth.
+            guess = C.about(0.0, (0.0, 0.0), (4.0, 2.0))
+            found = C.locate(columns_of(hall), other, guess, (4.0, 2.0))
+            self.assertIsNotNone(found['move'], (degrees, found))
+            self.assertGreater(found['match'], 0.8)
+            self.assertLess(found['second'], found['match']-C.LOCATE_MARGIN)
+            move = found['move']
+            self.assertAlmostEqual(math.remainder(math.atan2(move[1, 0], move[0, 0])-yaw, 2*math.pi), 0.0, delta=math.radians(1.5))
+            np.testing.assert_allclose(move[:2, 3], start, atol=0.3)     # where its odometry started, on the map
+
+    def test_a_hall_that_looks_the_same_turned_round_gives_no_place(self):
+        square = np.vstack([wall((0, 0), (12, 0)), wall((12, 0), (12, 12)), wall((12, 12), (0, 12)), wall((0, 12), (0, 0))])
+        other = columns_of(self.seen_from(square, math.radians(20.0), 6.0, 6.0))
+        found = C.locate(columns_of(square), other, C.about(0.0, (0.0, 0.0), (6.0, 6.0)), (6.0, 6.0))
+        self.assertIsNone(found['move'])
+        self.assertGreater(found['second'], found['match']-C.LOCATE_MARGIN)
+
+    def test_maps_with_little_in_common_or_too_small_give_no_place(self):
+        hall = self.hall()
+        elsewhere = np.vstack([wall((0, 0), (14, 3)), wall((2, 5), (5, 16)), wall((7, 6), (15, 7.5)), wall((1, 3), (-6, 9))])
+        found = C.locate(columns_of(hall), columns_of(elsewhere), np.eye(4), (4.0, 2.0))
+        self.assertIsNone(found['move'])
+        self.assertIsNone(C.locate(columns_of(hall), columns_of(hall[:60]), np.eye(4), (4.0, 2.0)))
+
+
 class MonitorTests(unittest.TestCase):
     def run_jump(self, jump, cell=0.25):
         replay, frames = Replay(cell), drive(60)

@@ -519,6 +519,47 @@ class BesideTests(unittest.TestCase):
         self.assertFalse(Explorer.place_beside(explorer, [anchor, other],
                                                [dict(id='patrol', pose=anchor.pose), dict(id='scout', pose=other.pose)]))
 
+    def test_without_an_offset_the_place_comes_from_the_two_maps(self):
+        anchor = self.worker('patrol', [10.0, 5.0, 0.0, math.pi/2], floor_z=-0.74)
+        other = self.worker('scout', [-3.0, 2.0, 0.1, 0.4], floor_z=-0.30, beside=dict(robot='patrol'))
+        said = []
+        other.note = said.append
+        explorer = Explorer.__new__(Explorer)
+        explorer.placed, explorer.memory = {}, dict(seen=1)
+        robots = [dict(id='patrol', pose=anchor.pose), dict(id='scout', pose=other.pose)]
+        columns = [np.zeros((0, 9), dtype=np.float32), np.ones((3, 9), dtype=np.float32)]
+        asked = []
+
+        def locate(reference, own, guess, centre, cell):
+            asked.append((len(reference), len(own), tuple(centre), cell))
+            # the guess puts the robot on the other one, heading as it does
+            np.testing.assert_allclose(carry(guess, np.zeros((0, 3)), np.eye(3), np.zeros(3), other.pose)[3][:2], [10.0, 5.0])
+            return answers.pop(0)
+
+        # 1.5 m to the left of the reference (towards -x), turned 90 degrees further
+        there = consistency.about(math.pi-0.4, other.pose[:2], (8.5+3.0, 5.0-2.0))
+        answers = [None, dict(move=None, match=0.61, second=0.58), dict(move=there, match=0.82, second=0.4)]
+        with mock.patch.object(consistency, 'locate', locate):
+            self.assertFalse(explorer.place_beside([anchor, other], robots, columns, 0.125))    # too little map yet
+            self.assertFalse(explorer.place_beside([anchor, other], robots, columns, 0.125))    # not asked again so soon
+            self.assertEqual(asked, [(0, 3, (10.0, 5.0), 0.125)])
+            explorer.located_at = {}
+            self.assertFalse(explorer.place_beside([anchor, other], robots, columns, 0.125))    # two places as good
+            self.assertEqual((explorer.placed, other.placed), ({}, []))
+            self.assertIn('rien de net (meilleur essai 60 % en commun, un autre endroit à 60 %)', said[-1])
+            explorer.located_at = {}
+            self.assertTrue(explorer.place_beside([anchor, other], robots, columns, 0.125))
+        self.assertEqual((explorer.placed, explorer.memory), ({'scout': 0}, {}))
+        move, text = other.placed[0]
+        pose = carry(move, np.zeros((0, 3)), np.eye(3), np.zeros(3), other.pose)[3]
+        np.testing.assert_allclose(pose[:2], [8.5, 5.0], atol=1e-9)
+        self.assertAlmostEqual(float(move[2, 3]), -0.44, places=5)      # the floors set on each other, as with a tape
+        self.assertIn('0.00 m devant Patrol, +1.50 m à sa gauche, cap +90° (82 % en commun, 40 % au mieux ailleurs)', text)
+        self.assertIn('"offset": [0.00, 1.50, 90.0]', text)
+        # Without the maps (an older caller), such a robot simply stays unplaced.
+        explorer.placed = {}
+        self.assertFalse(explorer.place_beside([anchor, other], robots))
+
     def test_it_waits_for_both_poses_and_both_floors(self):
         beside = dict(robot='patrol', offset=[0.0, 1.5, 0.0])
         for anchor_pose, floor_z in ((None, -0.3), ([0.0, 0.0, 0.0, 0.0], math.nan)):

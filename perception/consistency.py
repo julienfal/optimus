@@ -232,6 +232,94 @@ def register(obstacles, known, query, centre, cell=0.25, reach_m=40.0, max_shift
                 identity=identity, known=informed_share, count=int(count))
 
 
+# --- A place found without being told (exploration/explore.py, place_beside) ----------
+LOCATE_REACH_M = 48.0        # half the side of the raster the search works on
+LOCATE_RADIUS_M = 30.0       # what the robot's map holds farther than this from it is left out
+LOCATE_SHIFT_M = 15.0        # how far from the other robot the robot may stand
+LOCATE_STEP_DEG = 2.0        # headings tried, all the way round
+LOCATE_MIN_CELLS = 150       # obstacle cells (of 0.25 m) each map must hold before a place is looked for
+LOCATE_MIN_MATCH = 0.5       # share of the robot's obstacle cells that must land on the other map's
+LOCATE_MARGIN = 0.1          # ... and what that share must have over any other place
+LOCATE_ELSEWHERE_M = 1.5     # another place: this far from the best one, or turned by more than
+LOCATE_ELSEWHERE_DEG = 10.0
+
+
+def locate(reference, other, guess, centre, cell=0.25):
+    """Where the map of `other` lies on the map of `reference` when nobody measured it:
+    every heading, and every shift up to LOCATE_SHIFT_M, are tried (`register` only
+    polishes a place that is nearly right).
+
+    reference, other: elevation column tables in cells of `cell`. guess: the 4×4 move that
+    puts the robot of `other` on the robot of `reference` (same place: the search starts
+    from "they stand together"); centre: (x, y) of that place.
+    → None while a map holds too little, else dict(move, match, second, yaw_deg, shift_m):
+    match is the share of the obstacle cells of `other` that land on an obstacle of
+    `reference` at the best place, second the same at the best place elsewhere (farther
+    than LOCATE_ELSEWHERE_M or turned by more than LOCATE_ELSEWHERE_DEG). `move` (4×4,
+    `guess` included) is None unless the best place is a clear one: a hall that looks the
+    same turned round, or two maps with little in common, give no place at all rather
+    than a wrong one."""
+    step = CHECK_CELL_M
+    obstacles, known = cells_of(reference)
+    obstacles, known = regrid(obstacles, cell), regrid(known, cell)
+    theirs = (regrid(cells_of(other)[0], cell)+0.5)*step
+    if len(theirs):
+        theirs = theirs @ guess[:2, :2].T+guess[:2, 3]
+        theirs = theirs[np.hypot(theirs[:, 0]-centre[0], theirs[:, 1]-centre[1]) < LOCATE_RADIUS_M]
+    half = int(math.ceil(LOCATE_REACH_M/step))
+    size = 2*half
+    cx, cy = int(math.floor(centre[0]/step)), int(math.floor(centre[1]/step))
+    i, j = obstacles[:, 1]-cy+half, obstacles[:, 0]-cx+half
+    inside = (i >= 0) & (i < size) & (j >= 0) & (j < size)
+    if inside.sum() < LOCATE_MIN_CELLS or len(theirs) < LOCATE_MIN_CELLS:
+        return None
+    reference_grid = np.zeros((size, size), dtype=bool)
+    reference_grid[i[inside], j[inside]] = True
+    tolerant = ndimage.binary_dilation(reference_grid, structure=np.ones((3, 3), dtype=bool))
+    spectrum = np.fft.rfft2(tolerant.astype(np.float32))
+    anchor = np.array([cx*step, cy*step])
+    local = theirs-anchor
+    reach = int(round(LOCATE_SHIFT_M/step))
+    window = np.r_[0:reach+1, size-reach:size]            # shifts 0..reach, then -reach..-1
+    shifts = np.r_[0:reach+1, -reach:0]
+    yaws = np.radians(np.arange(0.0, 360.0, LOCATE_STEP_DEG))
+    blocks = np.zeros((len(yaws), len(window), len(window)), dtype=np.float32)
+    for k, yaw in enumerate(yaws):
+        c, s = math.cos(yaw), math.sin(yaw)
+        index = np.floor((local @ np.array([[c, s], [-s, c]]))/step).astype(np.int64)+half
+        ok = (index >= 0).all(axis=1) & (index < size).all(axis=1)
+        grid = np.zeros((size, size), dtype=np.float32)
+        grid[index[ok, 1], index[ok, 0]] = 1
+        count = float(grid.sum())
+        if count < LOCATE_MIN_CELLS:
+            continue
+        product = np.fft.irfft2(spectrum*np.conj(np.fft.rfft2(grid)), s=(size, size))
+        blocks[k] = product[np.ix_(window, window)]/count
+    best, a, b = np.unravel_index(int(np.argmax(blocks)), blocks.shape)
+    match = float(blocks[best, a, b])
+    # The best place elsewhere: at another heading, or at this one but somewhere else.
+    turned = np.abs((np.degrees(yaws-yaws[best])+180.0) % 360.0-180.0)
+    away = np.hypot((shifts-shifts[a])[:, None], (shifts-shifts[b])[None, :])*step > LOCATE_ELSEWHERE_M
+    second = 0.0
+    for k in range(len(yaws)):
+        block = blocks[k] if turned[k] > LOCATE_ELSEWHERE_DEG else blocks[k][away]
+        second = max(second, float(block.max()))
+    coarse = about(float(yaws[best]), anchor, (shifts[b]*step, shifts[a]*step))
+    result = dict(move=None, match=match, second=second, yaw_deg=0.0, shift_m=0.0)
+    if match < LOCATE_MIN_MATCH or match-second < LOCATE_MARGIN:
+        return result
+    placed = theirs @ coarse[:2, :2].T+coarse[:2, 3]
+    stands = coarse[:2, :2] @ np.asarray(centre[:2], dtype=np.float64)+coarse[:2, 3]
+    move = coarse
+    fine = register(obstacles, known, placed, stands, step, max_shift_m=1.0, max_yaw_deg=3.0)
+    if fine is not None and fine['match'] >= match-0.05:
+        move = about(fine['yaw'], fine['centre'], (fine['dx'], fine['dy'])) @ coarse
+    there = move[:2, :2] @ np.asarray(centre[:2], dtype=np.float64)+move[:2, 3]
+    result.update(move=move @ guess, yaw_deg=math.degrees(math.atan2(move[1, 0], move[0, 0])),
+                  shift_m=float(np.hypot(there[0]-centre[0], there[1]-centre[1])))
+    return result
+
+
 # The check registers each scan on a raster of 80 m with this cell, whatever the cell of
 # the map: its tolerances are counted in cells (one cell to land on an obstacle, 1 m of
 # known ground) and were tuned at 0.25 m. On the map of 0.125 m of the Patrol it took 4

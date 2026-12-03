@@ -1224,6 +1224,7 @@ def assign(robots, zone_list, grid, config):
 
 PUT_OFF_M = 3.0          # a place that could not be reached: nothing this close to it is tried for a while
 HOME_SAME_M = 0.3        # a point given by hand this close to a robot's starting point is its way back home
+LOCATE_EVERY_S = 5.0     # a robot nobody measured the place of: its place is looked for on the maps this often
 
 TEXT = dict(off='Lecture seule', paused='En pause', waiting='Attend la carte', moving='Explore',
             blocked='Obstacle devant — contourne', giveway='Laisse passer un objet mobile',
@@ -1328,6 +1329,8 @@ class Explorer:
     # robot id -> (x, y) of the common frame it started from (remember_home, home); replaced
     # at each change, never changed in place
     homes = {}
+    located_at = {}           # robot id -> when its place was last looked for on the maps (find_place); replaced
+    locating = {}             # robot id -> what was last said of that search; replaced
     absent = {}               # robot id -> seconds without a scan (absent_robots); replaced at each plan
 
     def __init__(self, workers, config=None):
@@ -1724,8 +1727,11 @@ class Explorer:
         if epochs != self.epochs:
             # A map was rebuilt from scratch: what was remembered about it is void.
             self.epochs, self.memory, self.given_up, self.offsets = epochs, {}, [], {}
-        if self.place_beside(aligned, robots):
+        if self.place_beside(aligned, robots, columns, cell):
             return                # a map has just been placed: plan on the next cycle
+        for k, worker in enumerate(aligned):
+            if self.misplaced(worker) == 'unplaced':
+                columns[k] = columns[k][:0]       # still in a frame of its own: nothing of its map on the common one
         # An offset seen once is looked at again a few scans later, not a whole period later.
         wait_s = min(CONFIRM_S, config['recheck_s']) if self.offsets else config['recheck_s']
         if now-self.checked_at > wait_s:
@@ -2128,7 +2134,41 @@ class Explorer:
             taken.append((float(x[k]), float(y[k])))
         return result
 
-    def place_beside(self, workers, robots):
+    def find_place(self, worker, other, pose, anchor, own, reference, cell):
+        """Where a robot stands next to `other` when its entry gives no "offset": the two
+        maps are laid on each other at every heading, up to 15 m from `other`
+        (consistency.locate), every LOCATE_EVERY_S until a place stands out. Returns
+        (4×4 move of its map, without the height; what to say) or None: no place yet."""
+        robot, now, name = worker.config['id'], time.monotonic(), other.config['name']
+        if now-self.located_at.get(robot, -math.inf) < LOCATE_EVERY_S:
+            return None
+        self.located_at = {**self.located_at, robot: now}
+        guess = consistency.about(anchor[3]-pose[3], pose[:2], (anchor[0]-pose[0], anchor[1]-pose[1]))
+        found = consistency.locate(reference, own, guess, anchor[:2], cell)
+        if found is None:
+            said = f'cherche sa place sur la carte de {name} : pas encore assez de carte'
+        elif found['move'] is None:
+            best, second = round(found['match']*20)*5, round(found['second']*20)*5
+            said = (f'cherche sa place sur la carte de {name} : rien de net (meilleur essai {best} % en commun, '
+                    f'un autre endroit à {second} %) — rapprocher les robots, ou donner "offset" dans "beside"')
+        else:
+            move = found['move']
+            x, y = move[:2, :2] @ np.asarray(pose[:2], dtype=np.float64)+move[:2, 3]
+            c, s = math.cos(anchor[3]), math.sin(anchor[3])
+            ahead, left = c*(x-anchor[0])+s*(y-anchor[1]), -s*(x-anchor[0])+c*(y-anchor[1])
+            ahead, left = round(ahead, 2)+0.0, round(left, 2)+0.0      # never "-0.00"
+            heading = pose[3]+math.atan2(move[1, 0], move[0, 0])-anchor[3]
+            degrees = math.degrees((heading+math.pi) % (2*math.pi)-math.pi)
+            self.locating = {key: value for key, value in self.locating.items() if key != robot}
+            return move, (f"place trouvée d'après les deux cartes, sans mesure : {ahead:.2f} m devant {name}, "
+                          f"{left:+.2f} m à sa gauche, cap {degrees:+.0f}° ({found['match']*100:.0f} % en commun, "
+                          f"{found['second']*100:.0f} % au mieux ailleurs) — soit \"offset\": [{ahead:.2f}, {left:.2f}, {degrees:.1f}]")
+        if self.locating.get(robot) != said:
+            self.locating = {**self.locating, robot: said}
+            worker.note(said)
+        return None
+
+    def place_beside(self, workers, robots, columns=None, cell=0.25):
         """Two robots each count from where their own odometry started: nothing says
         where one is in the frame of the other. A robot whose entry gives where it stands
         next to another one as this program starts,
@@ -2137,6 +2177,9 @@ class Explorer:
         with a tape measure), has its map put in the frame of that robot: once, as soon
         as both poses and the floor under both are known. The comparison of the maps
         (`recheck`) then takes up what the tape left: up to 3 m and 12 degrees.
+        Without "offset" the place is looked for on the two maps themselves (`find_place`,
+        with the `columns` of the workers): the robot stays unplaced, and does not drive,
+        until one place stands out.
         True when a map was placed."""
         poses, by_id, placed = {}, {}, False
         for worker, robot in zip(workers, robots):
@@ -2155,15 +2198,26 @@ class Explorer:
                     floors.append(float(owner.cache.ground_at([[at[0], at[1]]], 3.0)[0]))
             if not np.isfinite(floors).all():
                 continue
-            ahead, left, degrees = beside['offset']
-            c, s = math.cos(anchor[3]), math.sin(anchor[3])
-            x, y = anchor[0]+c*ahead-s*left, anchor[1]+s*ahead+c*left
-            turn = anchor[3]+math.radians(degrees)-pose[3]
-            # The same floor under both robots: the heights of the two maps are set on it.
-            move = consistency.about(turn, pose[:2], (x-pose[0], y-pose[1]), floors[0]-floors[1])
-            shift, yaw, lift = consistency.describe(move)
-            worker.place(move, f"carte posée à côté de {other.config['name']} : {shift:.2f} m, "
-                               f"{yaw:+.1f}°, {lift:+.2f} m en hauteur")
+            if beside.get('offset') is None:
+                if columns is None:
+                    continue
+                found = self.find_place(worker, other, pose, anchor, columns[workers.index(worker)],
+                                        columns[workers.index(other)], cell)
+                if found is None:
+                    continue
+                # The same floor under both robots, as with a tape.
+                move = consistency.motion(z=floors[0]-floors[1]) @ found[0]
+                worker.place(move, found[1])
+            else:
+                ahead, left, degrees = beside['offset']
+                c, s = math.cos(anchor[3]), math.sin(anchor[3])
+                x, y = anchor[0]+c*ahead-s*left, anchor[1]+s*ahead+c*left
+                turn = anchor[3]+math.radians(degrees)-pose[3]
+                # The same floor under both robots: the heights of the two maps are set on it.
+                move = consistency.about(turn, pose[:2], (x-pose[0], y-pose[1]), floors[0]-floors[1])
+                shift, yaw, lift = consistency.describe(move)
+                worker.place(move, f"carte posée à côté de {other.config['name']} : {shift:.2f} m, "
+                                   f"{yaw:+.1f}°, {lift:+.2f} m en hauteur")
             self.placed[robot] = getattr(worker, 'odometry_restarts', 0)
             self.memory, placed = {}, True
             self.checked_at = 0.0         # the maps are compared at once: the tape leaves a few degrees
