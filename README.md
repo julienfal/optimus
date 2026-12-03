@@ -38,6 +38,7 @@ python3 tools/install_dependencies.py    # une fois : SciPy et Zenoh dans vendor
 ./run_local.sh robots.irl.json           # les robots physiques : http://localhost:8092
 ./run_local.sh robots.fusion.json        # carte commune du Patrol et du Scout : http://localhost:8093
 ./run_local.sh robots.duo.json           # les mêmes, commandés d'une seule page : http://localhost:8094
+OPTIMUS_HOST=192.168.14.55 ./run_local.sh robots.duo.json   # idem, ouvert à l'Optimus du Patrol qui y prend la carte du Scout
 ./run_local.sh                           # les robots de robots.json : http://localhost:8090
 PORT=8091 ./run_local.sh                 # idem sur un autre port
 ./start.sh                               # dans le conteneur ROS 2, pour les robots reçus par ROS
@@ -76,7 +77,8 @@ Chaque dossier a son propre README, qui explique sa partie en détail.
 physiques), `robots.fusion.json` (la carte commune du Patrol et du Scout), `robots.duo.json`
 (les mêmes, commandés d'une seule page), `robots.demo.json` (démo 1, le quartier), `robots.demo.car.json` (la démo 1
 avec des robots voiture), `robots.camp.json` (démo 2, le bivouac), `robots.patrol.json`
-(le Patrol), `bodies.json` (les gabarits des modèles de robots, ci-dessous), `run_local.sh`
+(le Patrol), `robots.patrol.duo.json` (le Patrol, plus la carte du Scout reçue du PC qui le
+conduit ; `"extends"` : la scène d'un autre fichier, les clés de celui-ci par-dessus), `bodies.json` (les gabarits des modèles de robots, ci-dessous), `run_local.sh`
 et `start.sh` (lancement), `project.py` (chemins du projet et dépendances de `vendor/`).
 
 ## Comment ça marche
@@ -132,6 +134,8 @@ Par robot, l'essentiel :
 | `aligned`, `alignment` | robot recalé dans le repère commun, et son recalage `[x m, y m, angle °]` |
 | `beside` | où le robot se tient, au lancement, à côté d'un autre : `{"robot": id, "offset": [m devant lui, m à sa gauche, cap en ° par rapport au sien]}`, de milieu à milieu, au mètre ruban. Sa carte est posée une fois dans le repère de cet autre robot ; la comparaison des cartes reprend ensuite ce que le ruban a laissé (jusqu'à 3 m et 12°). Voir [sources/README.md](sources/README.md), « Carte commune » |
 | `command` | pour un robot `remote` : `true` passe les ordres de la page (Explorer, Arrêter, un point de la carte) à l'Optimus qui le conduit ; sans cette clé, rien ne lui est jamais envoyé |
+| `recheck` | `false` : la carte de ce robot ne prend pas part à la comparaison des cartes ici — pour un robot `remote` que son Optimus a déjà posé dans le repère commun |
+| `blind_radius_m` | pour ce robot, le disque sous lui que son LiDAR ne voit pas et qui est tenu pour du sol (défaut : celui de `exploration`) |
 | `explore`, `cmd_vel_topic` | robot ouvert à l'exploration, et topic de commande |
 | `base_to_centre_m` | distance du repère du robot au milieu du robot, vers l'avant (0,325 : le `base_link` du Patrol est au sol sous l'essieu arrière ; la carte et l'exploration placent un robot par son milieu) |
 | `min_range_m` | les retours plus proches du lidar que cette distance sont ignorés (0,7 pour le Patrol : en 80 tours mesurés en roulant, son lidar ne donne aucun retour à moins de 0,78 m et ne voit rien du robot lui-même ; la limite de 1,0 m d'avant, reprise de son odométrie, écartait 930 retours par tour entre 0,9 et 1,0 m, tous d'objets réels) |

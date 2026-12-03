@@ -106,6 +106,19 @@ class MapTests(unittest.TestCase):
         self.assertGreater(east[0], 6)
         self.assertNotEqual(chosen[0][0], chosen[1][0])
 
+    def test_a_zone_the_robot_of_another_optimus_heads_for_is_left_to_it(self):
+        grid = explore.build_map([columns()], CELL, [robot(-6, 0)], self.config)
+        dist, parent = dijkstra(grid.cost, grid.index(-6, 0))
+        alone = explore.assign([dict(dist=dist, parent=parent, goal=None)], grid.zones, grid, self.config)
+        zone, goal, _ = alone[0]
+        there = grid.world(*goal)
+        search = dict(dist=dist, parent=parent, goal=None, left=[there])
+        chosen = explore.assign([search], grid.zones, grid, self.config)
+        self.assertIn(0, chosen)                           # it goes somewhere else
+        self.assertNotEqual(chosen[0][0], zone)
+        other = grid.world(*chosen[0][1])
+        self.assertGreater(math.hypot(other[0]-there[0], other[1]-there[1]), explore.CLAIM_M)
+
 
 def seen(size=10.0, height=lambda x, y: 0*x, standing=(), hidden=()):
     """Rows of SpatialCache.local_columns: what a robot's last scans saw around it.

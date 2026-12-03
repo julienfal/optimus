@@ -1,0 +1,20 @@
+{
+  "extends": "robots.patrol.json",
+  "title": "Le Patrol en direct, avec la carte du Scout reçue du PC qui le conduit (robots.duo.json là-bas)",
+  "robots": [
+    {
+      "id": "scout",
+      "name": "Scout · carte reçue du PC",
+      "color": "#ffb454",
+      "source": "remote",
+      "url": "http://192.168.14.55:8094",
+      "body": "scout_2",
+      "aligned": true,
+      "recheck": false,
+      "blind_radius_m": 1.2,
+      "elevation_cell_m": 0.125,
+      "cache_radius_m": 30,
+      "map_poll_s": 0
+    }
+  ]
+}

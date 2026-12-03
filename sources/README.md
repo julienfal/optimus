@@ -53,6 +53,27 @@ directement, sans ROS ni Docker.
   `camera_info_topic` (`camera_info`). Option éteinte par défaut : voir
   [perception/README.md](../perception/README.md), « Caméra ».
 
+**La simulation Isaac** (état de décembre 2026) : deux robots, `scout/…` et
+`husky/…`, un repère commun `world` dans le `tf_static` global, des nuages à
+environ 5 Hz. Elle tourne à 0,2 × le temps réel et **garde la dernière commande de
+vitesse reçue**. Sa configuration change parfois (adresse, noms de repères, topics
+routés) : en cas de robot muet, lister les topics du pont avant de chercher
+ailleurs — jamais avec un abonnement à `**`, qui tire aussi les images.
+
+**Robots physiques** (`robots.irl.json`). Le Scout publie sous `scout/…` : le nuage
+de l'Ouster (`scout/ouster/points`, repère `os_lidar`), deux odométries du même
+lien `odom → base_link` — celle des roues (`scout/tf`, `scout/odom`) et celle du
+LiDAR-inertiel rko_lio (`tf` global, `scout/rko_lio/odom`) — et un `tf_static`
+global. La configuration ne lit que la seconde (`"tf_topic": "/tf"`,
+`"odom_topic": "rko_lio/odom"`) : mélanger les deux ferait trembler la carte.
+`"min_range_m": 0.7` (valable pour toute source) écarte les retours à moins de
+70 cm du capteur : l'Ouster voit le châssis et le mât du robot (près de 3 000
+points par scan, tous à moins de 0,6 m), qui encerclaient le robot d'obstacles
+sur la carte d'exploration. `reset_topic` (`rko_lio/reset_count`) efface la carte quand l'odométrie repart de
+zéro, comme en ROS. `endpoint` peut être une liste de routeurs à essayer : ceux du réseau sont reliés
+entre eux, et leurs adresses changent. Les commandes partent sur `scout/cmd_vel` (le robot écoute aussi
+`scout/cmd_vel_stamped`) ; sans `cmd_vel_topic`, rien n'est publié vers le robot.
+
 ## Carte commune de plusieurs robots (`"source": "remote"`, `viewer/shared_map.py`)
 
 Chaque robot compte ses distances depuis l'endroit où son odométrie a démarré : deux
@@ -97,6 +118,16 @@ replacé sur l'horloge d'ici par son âge, sans que les deux ordinateurs aient l
 `robots.fusion.json` : le Patrol par la carte de son Orin, le Scout par Zenoh (son nuage
 brut), en lecture seule — ni `cmd_vel_topic` ni `explore`.
 
+Mesuré en simulation (deux Optimus sur un PC, 3 déc. 2026) : un robot posé avec 0,3 m et
+4° d'erreur de ruban est recalé à 8 cm et 0,2° en 15 s, cartes concordantes à 86 % ;
+5 800 colonnes en vue font 34 Ko compressés toutes les 2 s.
+
+Sur le Patrol réel à l'arrêt, par son WiFi (3 déc. 2026) : 53 Ko pour la carte entière
+(6 256 colonnes), puis 37 Ko toutes les 2 s (4 400 colonnes en vue, 0,15 Mbit/s), 0,3 à
+0,5 s par requête. Les deux robots réels reçus ensemble sur un PC : 10 400 colonnes du
+Patrol, 6 500 du Scout à 2 nuages par seconde, une carte commune de 10 600 cases en 50 ms.
+Ils n'étaient pas côte à côte : le placement `beside` sur les vrais robots reste à essayer.
+
 ### Commander les robots d'une seule page (`robots.duo.json`)
 
 La même scène, où la page conduit les deux robots : un robot choisi, puis **Explorer**,
@@ -113,9 +144,9 @@ La même scène, où la page conduit les deux robots : un robot choisi, puis **E
   Tant qu'il n'est pas placé par `beside`, il ne roule pas (« Pas encore placé à côté de
   l'autre robot ») ; si son odométrie repart de zéro, il s'arrête (« Odométrie relancée,
   repère perdu ») : le reposer à côté de l'autre et relancer cet Optimus.
-- **Ce que ce montage ne fait pas.** Les deux robots ne se partagent pas les zones : le
-  robot `remote` explore sur sa propre carte, l'autre sur la carte commune, et ils
-  peuvent viser le même endroit. Un ordre passé tient si cette machine s'éteint ou perd
+- **Ce que ce montage ne fait pas.** Seul, il laisse le robot `remote` explorer sur sa
+  propre carte : son Optimus ne connaît pas celle de l'autre robot (la section suivante
+  la lui donne). Un ordre passé tient si cette machine s'éteint ou perd
   le réseau : le robot `remote` continue sous son Optimus (l'arrêter depuis sa page, ou
   par son arrêt d'urgence) ; à une fermeture propre, les robots mis en mouvement d'ici
   reçoivent `park`. Pour le robot conduit d'ici, un réseau perdu n'est couvert que par
@@ -125,36 +156,50 @@ Essayé en simulation seulement (deux Optimus sur un PC, 3 déc. 2026) : un poin
 l'exploration d'un seul robot, celle des deux et l'arrêt général arrivent au bon robot,
 et aucun ne bouge après un arrêt. Pas encore essayé sur les robots réels.
 
-Mesuré en simulation (deux Optimus sur un PC, 3 déc. 2026) : un robot posé avec 0,3 m et
-4° d'erreur de ruban est recalé à 8 cm et 0,2° en 15 s, cartes concordantes à 86 % ;
-5 800 colonnes en vue font 34 Ko compressés toutes les 2 s.
+### Chaque robot connaît la carte commune (`robots.patrol.duo.json`)
 
-Sur le Patrol réel à l'arrêt, par son WiFi (3 déc. 2026) : 53 Ko pour la carte entière
-(6 256 colonnes), puis 37 Ko toutes les 2 s (4 400 colonnes en vue, 0,15 Mbit/s), 0,3 à
-0,5 s par requête. Les deux robots réels reçus ensemble sur un PC : 10 400 colonnes du
-Patrol, 6 500 du Scout à 2 nuages par seconde, une carte commune de 10 600 cases en 50 ms.
-Ils n'étaient pas côte à côte : le placement `beside` sur les vrais robots reste à essayer.
+L'Optimus qui conduit un robot ne planifie que sur ce qu'il fusionne. Pour que le robot
+`remote` (le Patrol, conduit par son Orin) roule lui aussi sur la carte commune, son
+Optimus prend en retour la carte de l'autre robot, par le même `GET /api/shared/<id>` :
 
-**La simulation Isaac** (état de décembre 2026) : deux robots, `scout/…` et
-`husky/…`, un repère commun `world` dans le `tf_static` global, des nuages à
-environ 5 Hz. Elle tourne à 0,2 × le temps réel et **garde la dernière commande de
-vitesse reçue**. Sa configuration change parfois (adresse, noms de repères, topics
-routés) : en cas de robot muet, lister les topics du pont avant de chercher
-ailleurs — jamais avec un abonnement à `**`, qui tire aussi les images.
+```json
+{ "extends": "robots.patrol.json",
+  "robots": [{ "id": "scout", "source": "remote", "url": "http://192.168.14.55:8094",
+               "body": "scout_2", "aligned": true, "recheck": false, "blind_radius_m": 1.2,
+               "elevation_cell_m": 0.125, "map_poll_s": 0 }] }
+```
 
-**Robots physiques** (`robots.irl.json`). Le Scout publie sous `scout/…` : le nuage
-de l'Ouster (`scout/ouster/points`, repère `os_lidar`), deux odométries du même
-lien `odom → base_link` — celle des roues (`scout/tf`, `scout/odom`) et celle du
-LiDAR-inertiel rko_lio (`tf` global, `scout/rko_lio/odom`) — et un `tf_static`
-global. La configuration ne lit que la seconde (`"tf_topic": "/tf"`,
-`"odom_topic": "rko_lio/odom"`) : mélanger les deux ferait trembler la carte.
-`"min_range_m": 0.7` (valable pour toute source) écarte les retours à moins de
-70 cm du capteur : l'Ouster voit le châssis et le mât du robot (près de 3 000
-points par scan, tous à moins de 0,6 m), qui encerclaient le robot d'obstacles
-sur la carte d'exploration. `reset_topic` (`rko_lio/reset_count`) efface la carte quand l'odométrie repart de
-zéro, comme en ROS. `endpoint` peut être une liste de routeurs à essayer : ceux du réseau sont reliés
-entre eux, et leurs adresses changent. Les commandes partent sur `scout/cmd_vel` (le robot écoute aussi
-`scout/cmd_vel_stamped`) ; sans `cmd_vel_topic`, rien n'est publié vers le robot.
+- **Un seul des deux place les cartes.** La carte du Scout arrive déjà posée dans le
+  repère du Patrol par le PC (`beside`, puis la comparaison des cartes là-bas).
+  `"recheck": false` l'écarte de la comparaison ici : sans cela chaque Optimus recalerait
+  sa carte sur celle de l'autre. Tant que le PC ne l'a pas placée (`placed` faux dans
+  l'en-tête), rien n'en est utilisé (« Pas encore placé dans le repère commun par son
+  Optimus ») ; à chaque recalage là-bas (`moved`), la copie est jetée et redemandée entière.
+- **Le PC doit être joignable par l'Orin** : `OPTIMUS_HOST=<adresse du PC sur le réseau du
+  robot> ./run_local.sh robots.duo.json`. La page est alors à cette adresse
+  (http://192.168.14.55:8094), toujours commandée par cette seule machine.
+- **Les mêmes `id` dans les deux scènes** (`patrol`, `scout`).
+- **Partage des zones.** Chaque Optimus dit, avec sa carte, où va son robot ; l'autre lui
+  laisse cette zone (un objectif à moins de 1,5 m d'elle) et écarte ses propres objectifs
+  de `separation_m`, comme entre deux robots conduits ici. Pour que les deux ne cèdent pas
+  en même temps, la zone reste au robot dont l'`id` vient en premier : le Patrol garde la
+  sienne, le Scout va ailleurs.
+- **Les autres robots gênent là où ils se tiennent**, ceux qu'un autre Optimus conduit
+  aussi : leur carrosserie est retirée de la carte, et sans cela un trajet pouvait les
+  traverser. Leur pose a jusqu'à 2 ou 3 s de retard : le contrôle sur le scan en direct
+  reste ce qui arrête un robot devant l'autre.
+- **Si le PC s'arrête**, l'Optimus du robot garde la dernière copie de la carte reçue (elle
+  vieillit) et la dernière position de l'autre robot, et travaille comme seul. `map_poll_s`
+  à 0 : le nuage de la carte du Scout, qui ne sert qu'à la page, n'est pas demandé.
+- `"extends"` : la scène d'un autre fichier, avec les clés de celui-ci par-dessus
+  (`exploration` clé par clé, `robots` ajoutés ; un robot de même `id` est complété).
+  Sur le Patrol, `OPTIMUS_SCENE=robots.patrol.duo.json` dans le `.env` du service Docker.
+
+En simulation (deux Optimus sur un PC qui prennent chacun la carte de l'autre, 3 déc.
+2026) : les deux annoncent la même surface explorée (745 et 745 m² au départ, 1 405 et
+1 435 après 30 s d'exploration), et sur dix relevés les objectifs des deux robots sont
+à 3,3 – 37 m l'un de l'autre, jamais dans la même zone. Pas encore essayé sur les robots
+réels ; l'Orin du Patrol joint le PC sur ce port (0,18 s par requête à vide).
 
 ## ROS 2 (`ros_source.py`)
 

@@ -704,7 +704,8 @@ def build_map(columns, cell, robots, config, origin=None, blocked=(), memory=Non
             driven |= dilate(trail, radius_m/cell)
         if robot['pose']:
             grid.stamp(driven, *robot['pose'][:2], radius_m+0.35)
-            grid.stamp(assumed, *robot['pose'][:2], config['blind_radius_m'])
+            # Its own LiDAR's blind disc when its entry gives one (robots of two kinds).
+            grid.stamp(assumed, *robot['pose'][:2], robot.get('blind_radius_m') or config['blind_radius_m'])
     # Where the floor is missing: a staircase going down gives the lidar no return, and
     # the blind disc under the robot was taken as free ground up to its edge.
     void = void_mask(grid, drops, config['drop_keep_m'])
@@ -1107,16 +1108,33 @@ def route(grid, search, goal, pose):
     return path, path_length(path)
 
 
+CLAIM_M = 1.5        # a zone belongs to the robot whose goal lies this close to its cells
+
+
+def claimed(zone, goals, grid):
+    """One of `goals` [(x, y)] lies in this zone, or within CLAIM_M of it."""
+    zi, zj = zone['cells']
+    for x, y in goals:
+        pi, pj = grid.index(x, y)
+        if ((zi-pi)**2+(zj-pj)**2).min()*grid.cell**2 < CLAIM_M**2:
+            return True
+    return False
+
+
 def assign(robots, zone_list, grid, config):
     """Greedy allocation: {robot index: (zone index, goal cell, travel cost in metres)}.
 
-    robots: [{'dist': distance field or None, 'goal': previous goal (x, y) or None}]."""
+    robots: [{'dist': distance field or None, 'goal': previous goal (x, y) or None,
+    'left': the goals [(x, y)] of robots driven by another Optimus, to which this one
+    leaves their zones (option)}]."""
     cell = grid.cell
     reachable = {}
     for r, robot in enumerate(robots):
         if robot['dist'] is None:
             continue
         for z, zone in enumerate(zone_list):
+            if claimed(zone, robot.get('left') or (), grid):
+                continue
             zi, zj = zone['cells']
             reach = robot['dist'][zi, zj]
             ok = np.isfinite(reach)
@@ -1146,6 +1164,9 @@ def assign(robots, zone_list, grid, config):
             value += config['rival_weight']*max(0.0, travel-min(rivals))
         if kept:
             value -= config['sticky_m']
+        gx, gy = grid.world(*goal)
+        for x, y in robots[r].get('left') or ():      # as between two robots driven here
+            value += 3*max(0.0, config['separation_m']-math.hypot(gx-x, gy-y))
         options[(r, z)] = [value, goal, travel]
     chosen = {}
     while options:
@@ -1272,7 +1293,7 @@ class Explorer:
         self.checked_at = 0.0
         self.offsets = {}     # robot id -> offset seen at the last comparison, awaiting confirmation
         self.placed = {}      # robots put where their entry says they stand (`beside`) -> restarts of
-        #                       their odometry at that moment (out_of_place)
+        #                       their odometry at that moment (misplaced)
         self.report = []      # last comparison of the maps, for the viewer
         self.generation = 0   # bumped by a reset: a plan computed before it is not published
         self.autostart = bool(self.config.get('autostart'))   # the demo sets off by itself
@@ -1537,7 +1558,8 @@ class Explorer:
             with worker.state_lock:
                 robots.append(dict(id=worker.config['id'], pose=worker.pose, trail=list(worker.trail),
                                    trail_ages=trail_ages(worker), radius_m=body['robot_radius_m'],
-                                   half_width_m=half_width_m, columns=index))
+                                   half_width_m=half_width_m, columns=index,
+                                   blind_radius_m=worker.config.get('blind_radius_m')))
         now = time.monotonic()
         self.blocked = self.marks_left(now)
         if self.origin is None:
@@ -1595,13 +1617,15 @@ class Explorer:
                         local = task.worker.cache.local_columns(config['local_scans'], config['obstacle_score'])
                 view = entry['grid'] = local_view(grid, local, pose, config, task.body, task.id)
                 cost = view.cost
-                others = [o for o in tasks if o is not task and poses.get(o.id)]
+                # Every other robot of the scene, those another Optimus drives too (their
+                # body is kept off the map: without this a route could go through them).
+                others = [other for other in robots if other['id'] != task.id and other['pose']]
                 if others:
                     cost = cost.copy()
                     keep = np.ones(cost.shape, dtype=bool)
                     for other in others:   # the other robots are in the way where they stand
-                        other_pose = poses[other.id]
-                        gap_m = task.body['robot_radius_m']+other.body['robot_radius_m']
+                        other_pose = other['pose']
+                        gap_m = task.body['robot_radius_m']+(other['radius_m'] or config['robot_radius_m'])
                         grid.stamp(keep, other_pose[0], other_pose[1], gap_m, False)
                     cost[~keep] = 0
                 index = grid.index(pose[0], pose[1])
@@ -1619,6 +1643,11 @@ class Explorer:
                           if any(np.isfinite(dist[zone['cells']]).any() for dist in fields)]
         # The robots sent somewhere by hand take no part in the sharing of zones and rounds.
         shared = [entry if entry['order'] is None else dict(entry, dist=None) for entry in searches]
+        elsewhere = self.heading_elsewhere(aligned)
+        for entry in shared:
+            # Two Optimus that each drive a robot must not both give way, nor both insist:
+            # the zone stays with the robot whose id comes first.
+            entry['left'] = [goal for robot, goal in elsewhere if robot < entry['task'].id]
         chosen = assign(shared, grid.zones, grid, config) if active else {}
         rounds = self.rounds(shared, chosen, grid, poses, now) if active and config['patrol'] else {}
         zone_owner = {}
@@ -1953,7 +1982,8 @@ class Explorer:
     def recheck(self, workers, columns, robots, cell):
         """Compare each robot's map with the oldest one; move a map whose offset is
         confirmed by two comparisons in a row. True when a map was moved."""
-        ready = [k for k, rows in enumerate(columns) if len(rows) > 500 and robots[k]['pose']]
+        ready = [k for k, rows in enumerate(columns) if len(rows) > 500 and robots[k]['pose']
+                 and workers[k].config.get('recheck', True)]
         if len(ready) < 2:
             self.report = []
             return False
@@ -2083,23 +2113,37 @@ class Explorer:
         else:
             task.command = (0.0, 0.0)
 
-    def out_of_place(self, task):
+    def misplaced(self, worker):
         """Why a robot that stands in the common frame through `beside` must not be
-        driven, or None: 'unplaced' until its map has been put beside the other robot's
-        (that robot's Optimus may be unreachable), 'lost' once its odometry has restarted
-        since: it counts from somewhere else, and the frame it was given is void."""
-        if not task.worker.config.get('beside'):
+        driven, nor its map given to another Optimus, or None: 'unplaced' until its map
+        has been put beside the other robot's (that robot's Optimus may be unreachable),
+        'lost' once its odometry has restarted since: it counts from somewhere else, and
+        the frame it was given is void."""
+        if not worker.config.get('beside'):
             return None
-        restarts = self.placed.get(task.id)
+        restarts = self.placed.get(worker.config['id'])
         if restarts is None:
             return 'unplaced'
-        if restarts != getattr(task.worker, 'odometry_restarts', 0):
+        if restarts != getattr(worker, 'odometry_restarts', 0):
             return 'lost'
         return None
 
+    def heading_elsewhere(self, workers):
+        """Where the robots another Optimus drives are heading: [(robot id, (x, y))],
+        as that Optimus says with their map. One that no longer answers claims nothing."""
+        goals = []
+        for worker in workers:
+            status = getattr(worker, 'task_status', None)
+            if status is None or worker.error:
+                continue
+            task = status()
+            if task.get('busy') and task.get('goal'):
+                goals.append((worker.config['id'], tuple(task['goal'][:2])))
+        return goals
+
     def drive(self, task, dt):
         config, worker, source = self.config, task.worker, task.worker.source
-        misplaced = self.out_of_place(task)
+        misplaced = self.misplaced(task.worker)
         if misplaced:
             return self.halt(task, misplaced)
         with task.lock:

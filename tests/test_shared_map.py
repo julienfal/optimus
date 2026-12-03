@@ -1,6 +1,9 @@
 """A robot's map handed from one Optimus to another (viewer/shared_map.py), the clock of
 the columns, and a robot placed next to another one."""
+import json
 import math
+from pathlib import Path
+import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -9,6 +12,7 @@ from unittest import mock
 
 import numpy as np
 
+import bodies
 from exploration.explore import Explorer
 from perception import native_backend
 from perception.native_backend import SpatialCache, column_time
@@ -170,6 +174,7 @@ class RemoteWorkerTests(unittest.TestCase):
             self.source.map_version = 7
             self.source.error = ''
         self.asked = []
+        self.placed = True            # what the robot's Optimus says of its place in the common frame
         patch = mock.patch.object(shared_map, 'fetch', self.fetch)
         patch.start()
         self.addCleanup(patch.stop)
@@ -186,7 +191,7 @@ class RemoteWorkerTests(unittest.TestCase):
             values = dict(item.split('=') for item in query.split('&'))
             since = float(values['since']) if 'since' in values else None
             epoch = int(values['epoch']) if 'epoch' in values else None
-            body, header_bytes = export(self.source, int(values['score']), since, epoch)
+            body, header_bytes = export(self.source, int(values['score']), since, epoch, None, self.placed)
             return {'X-Metadata-Bytes': str(header_bytes)}, body
         data, version, epoch = self.source.binary('map')
         return {'X-Version': str(version), 'X-Epoch': str(epoch)}, data
@@ -235,6 +240,26 @@ class RemoteWorkerTests(unittest.TestCase):
         self.wait(lambda: remote.epoch == 1 and 0 < len(self.columns(remote)) < before)
         remote.reset_map()
         self.wait(lambda: remote.epoch == 2 and remote.cache_epoch == 2 and len(self.columns(remote)) > 0)
+
+    def test_a_map_its_optimus_has_not_placed_yet_is_not_used(self):
+        remote = self.remote
+        self.wait(lambda: remote.pose is not None)
+        self.placed = False
+        self.wait(lambda: remote.pose is None and 'placé' in remote.error and len(self.columns(remote)) == 0)
+        self.placed = True
+        self.wait(lambda: remote.pose is not None and len(self.columns(remote)) > 0)
+
+    def test_a_map_its_optimus_moved_is_taken_again_whole(self):
+        remote = self.remote
+        self.wait(lambda: remote.pose is not None)
+        first, epoch = self.columns(remote)[:, 0].min(), remote.epoch
+        move = np.eye(4)
+        move[0, 3] = 2.0                                   # 8 cells of 0.25 m
+        self.source.reanchor(move, 'placé')
+        # The copy is dropped at the turn after the answer that told of the move.
+        self.wait(lambda: remote.epoch == epoch+1 and remote.remote_moved == 1 and len(self.columns(remote)) > 0)
+        self.assertEqual(self.columns(remote)[:, 0].min(), first+8)
+        np.testing.assert_allclose(self.columns(remote)[:, :2], self.columns(self.source)[:, :2])
 
     def test_an_unreachable_robot_is_said_so(self):
         with mock.patch.object(shared_map, 'fetch', side_effect=OSError('pas de route')):
@@ -322,6 +347,48 @@ class PassedOnOrderTests(unittest.TestCase):
         self.assertEqual(self.posted, [])
 
 
+class TwoOptimusTests(unittest.TestCase):
+    """Each Optimus drives its robot and takes the other's map."""
+
+    def test_only_a_busy_robot_that_answers_claims_where_it_goes(self):
+        def worker(name, task, error=''):
+            return SimpleNamespace(config=dict(id=name), error=error, task_status=lambda: task)
+        going = dict(busy=True, goal=[4.0, 2.0, 0.1])
+        workers = [worker('a', going), worker('b', dict(busy=False, goal=[1.0, 1.0, 0.0])),
+                   worker('c', going, 'Carte distante injoignable'), worker('d', dict(busy=True, goal=None)),
+                   SimpleNamespace(config=dict(id='driven here'), error='')]
+        self.assertEqual(Explorer.heading_elsewhere(None, workers), [('a', (4.0, 2.0))])
+
+    def test_a_map_its_optimus_already_placed_is_not_compared_here(self):
+        rows = np.zeros((600, 12), dtype=np.float32)
+        workers = [SimpleNamespace(config=dict(id='patrol'), integrated=10),
+                   SimpleNamespace(config=dict(id='scout', recheck=False), integrated=math.inf)]
+        robots = [dict(pose=[0, 0, 0, 0]), dict(pose=[1, 0, 0, 0])]
+        fleet = SimpleNamespace(report=['old'], offsets={})
+        self.assertFalse(Explorer.recheck(fleet, workers, [rows, rows], robots, 0.25))
+        self.assertEqual(fleet.report, [])
+
+    def test_a_map_is_not_given_before_it_is_placed(self):
+        source = RobotWorker(dict(ROBOT), None)
+        self.addCleanup(source.stop)
+        look(source, 0.0, 4.0, stamp=10.0)
+        meta, rows = read(*export(source, placed=False))
+        self.assertEqual((meta['placed'], meta['moved'], len(rows)), (False, 0, 0))
+        meta, rows = read(*export(source))
+        self.assertTrue(meta['placed'] and len(rows) > 0)
+
+    def test_a_scene_extends_another(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = dict(port=1, exploration=dict(a=1, b=2), robots=[dict(id='patrol', x=1)])
+            more = dict(extends='base.json', title='t', exploration=dict(b=3),
+                        robots=[dict(id='scout'), dict(id='patrol', x=2)])
+            Path(folder, 'base.json').write_text(json.dumps(base))
+            Path(folder, 'more.json').write_text(json.dumps(more))
+            scene = bodies.read_scene(Path(folder, 'more.json'))
+        self.assertEqual(scene, dict(port=1, title='t', exploration=dict(a=1, b=3),
+                                     robots=[dict(id='patrol', x=2), dict(id='scout')]))
+
+
 class BusyTests(unittest.TestCase):
     def busy(self, active, manual=None, step=None):
         task = SimpleNamespace(manual=manual, step=step)
@@ -339,8 +406,8 @@ class BusyTests(unittest.TestCase):
 class OutOfPlaceTests(unittest.TestCase):
     def reason(self, placed, beside=True, restarts=0):
         config = dict(id='scout', beside=dict(robot='patrol', offset=[0, 1, 0]) if beside else None)
-        task = SimpleNamespace(id='scout', worker=SimpleNamespace(config=config, odometry_restarts=restarts))
-        return Explorer.out_of_place(SimpleNamespace(placed=placed), task)
+        worker = SimpleNamespace(config=config, odometry_restarts=restarts)
+        return Explorer.misplaced(SimpleNamespace(placed=placed), worker)
 
     def test_a_robot_is_driven_only_once_placed_and_until_its_odometry_restarts(self):
         self.assertIsNone(self.reason({}, beside=False))

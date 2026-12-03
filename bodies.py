@@ -11,9 +11,36 @@ ROOT = Path(__file__).resolve().parent
 BODIES_FILE = ROOT / 'bodies.json'
 
 
+def read_scene(path):
+    """The JSON of a scene file. With "extends": "<another scene file, next to it>", it is
+    that scene with this file's keys over it: `exploration` is merged key by key, and
+    its `robots` are added to the other's (a robot with the same id: its keys replace
+    that robot's)."""
+    path = Path(path)
+    scene = json.loads(path.read_text())
+    parent = scene.pop('extends', None)
+    if parent is None:
+        return scene
+    base = read_scene(path.parent/parent)
+    robots = [dict(robot) for robot in base.get('robots', [])]
+    for robot in scene.pop('robots', []):
+        known = next((r for r in robots if r.get('id') == robot.get('id')), None)
+        if known is None:
+            robots.append(robot)
+        else:
+            known.update(robot)
+    exploration = dict(base.get('exploration') or {})
+    exploration.update(scene.pop('exploration', None) or {})
+    base.update(scene)
+    base['robots'] = robots
+    if exploration:
+        base['exploration'] = exploration
+    return base
+
+
 def load_scene(path):
     """A scene file (robots*.json), each robot completed with the body of its model."""
-    scene = json.loads(Path(path).read_text())
+    scene = read_scene(path)
     if not BODIES_FILE.exists():
         return scene
     bodies = json.loads(BODIES_FILE.read_text())

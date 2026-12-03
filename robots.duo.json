@@ -19,7 +19,8 @@
       "aligned": true,
       "elevation_cell_m": 0.125,
       "cache_radius_m": 30,
-      "command": true
+      "command": true,
+      "blind_radius_m": 3.0
     },
     {
       "id": "scout",

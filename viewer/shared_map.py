@@ -56,9 +56,13 @@ def packed_keys(rows):
     return index[:, 0]*(2*OFFSET)+index[:, 1]
 
 
-def export(worker, score=SCORE, since=None, epoch=None, task=None):
+def export(worker, score=SCORE, since=None, epoch=None, task=None, placed=True):
     """(bytes, length of the JSON at their start): a robot's map for another Optimus.
     task: what the robot is doing (exploration/explore.py, Task.public), if it is driven here.
+    placed: false while the robot waits to be put in the common frame (`beside`), or has
+    lost it: its map then lies somewhere else, and no column is sent. `moved` counts the
+    times the whole map was moved here (placed, then refined): the asker's copy is void
+    after each, as after another `epoch`.
 
     After the JSON, the columns as float32, field after field (`count` values of the x
     index, then of the y index...). `since` and `epoch` are what the asker already has:
@@ -77,10 +81,10 @@ def export(worker, score=SCORE, since=None, epoch=None, task=None):
         trail = list(worker.trail)
         meta = dict(id=worker.config['id'], name=worker.config['name'], epoch=worker.epoch,
                     version=worker.metrics['processed_scans'], cell_m=cell, pose=worker.pose,
-                    error=worker.error, score=score,
+                    error=worker.error, score=score, placed=bool(placed), moved=worker.map_moves,
                     scan_age_s=None if worker.completed_at is None else round(now-worker.completed_at, 3))
         current = worker.cache_epoch == worker.epoch
-    if not current:
+    if not current or not placed:
         rows = rows[:0]                      # the odometry started over: that map is being dropped
     ages = None
     if latest_scan is not None and len(stamps) == len(trail):
@@ -244,6 +248,7 @@ class RemoteWorker(RobotWorker):
         self.can_order = bool(config.get('command'))    # orders given here are passed on to its Optimus
         self.remote_task = None       # what its Optimus says the robot is doing
         self.remote_epoch = None
+        self.remote_moved = None      # times its Optimus had moved its whole map, at the last answer
         self.cursor = None            # newest column time received
         self.map_version = 0
         self.map_asked_at = None
@@ -311,7 +316,7 @@ class RemoteWorker(RobotWorker):
         with self.cache_lock:
             self.cache = self.floor_watch = MapMirror(self.config)
             self.cache_epoch = self.epoch
-            self.remote_epoch = self.cursor = self.cloud_version = self.map_asked_at = None
+            self.remote_epoch = self.remote_moved = self.cursor = self.cloud_version = self.map_asked_at = None
             with self.state_lock:
                 self.remote_task = None
                 self.map_bytes = self.elevation_bytes = b''
@@ -331,10 +336,21 @@ class RemoteWorker(RobotWorker):
         if abs(meta['cell_m']-self.cache.elevation_cell) > 1e-6:
             raise ValueError(f"cases de {meta['cell_m']} m là-bas, de {self.cache.elevation_cell} m ici "
                              f"(elevation_cell_m)")
-        if self.remote_epoch is not None and meta['epoch'] != self.remote_epoch:
-            self.restart()              # its map started over: so does this copy, at the next turn
+        if meta.get('placed') is False:
+            # Its Optimus has not put it in the common frame (or it lost it): what it maps
+            # lies somewhere else for now, and nothing of it is used here.
+            if self.cursor is not None or self.pose is not None:
+                self.restart()
+                return
+            with self.state_lock:
+                self.error = 'Pas encore placé dans le repère commun par son Optimus'
             return
-        self.remote_epoch = meta['epoch']
+        moved = meta.get('moved', 0)
+        started_over = self.remote_epoch is not None and meta['epoch'] != self.remote_epoch
+        if started_over or (self.remote_moved is not None and moved != self.remote_moved):
+            self.restart()              # its map started over, or was moved: so does this copy, at the next turn
+            return
+        self.remote_epoch, self.remote_moved = meta['epoch'], moved
         if meta['latest'] is not None:
             self.cursor = meta['latest']
         now = time.monotonic()

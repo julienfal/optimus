@@ -219,7 +219,8 @@ class RobotWorker:
             self.cache.restore(geometry)
         self.epoch = 0
         self.reset_counter = None
-        self.odometry_restarts = 0   # its frame is another one after each (exploration: out_of_place)
+        self.odometry_restarts = 0   # its frame is another one after each (exploration: misplaced)
+        self.map_moves = 0           # times its whole map was moved (reanchor): a copy of it elsewhere is void
         self.first_received = None
         self.last_received = None
         self.rate_window = deque()
@@ -376,6 +377,7 @@ class RobotWorker:
             previous.close()
             if self.floor_watch is not None:
                 self.floor_watch.moved(move)
+            self.map_moves += 1
             with self.frame_lock:
                 self.frame = move @ self.frame
                 self.moves.append(move)

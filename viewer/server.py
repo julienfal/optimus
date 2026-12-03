@@ -33,7 +33,7 @@ import numpy as np
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import project
-from bodies import load_scene
+from bodies import load_scene, read_scene
 from perception import semantic
 from assistant.agent import Assistant
 from assistant.openai_client import OpenAIError
@@ -130,7 +130,7 @@ def scene_list():
     for name, file in SCENES.items():
         label, title = LABELS[name]
         try:
-            config = json.loads((ROOT/file).read_text())
+            config = read_scene(ROOT/file)
             label, title = config.get('label', label), config.get('title', title)
         except (OSError, ValueError):
             pass
@@ -233,7 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             task = EXPLORER.tasks.get(worker.config['id'])
             # busy: the robot may be moving, for the "Arrêter" button of the Optimus that asks
             doing = dict(task.public(), busy=EXPLORER.busy(task.id)) if task else None
-            data, header_bytes = shared_map.export(worker, score, since, epoch, doing)
+            placed = EXPLORER.misplaced(worker) is None
+            data, header_bytes = shared_map.export(worker, score, since, epoch, doing, placed)
             headers = {'X-Metadata-Bytes': str(header_bytes)}
             content_type = 'application/octet-stream'
         elif path == '/api/explore/map':
@@ -500,11 +501,14 @@ if __name__ == '__main__':
     open_scene(first)
     SCENE_LIST = scene_list()
     port = int(os.environ.get('PORT', config['port']))   # PORT=8091 python3 server.py
-    server = ThreadingHTTPServer((config.get('host','127.0.0.1'),port),Handler)
+    # OPTIMUS_HOST=<an address of this machine>: listen there instead of the scene's `host`,
+    # for another Optimus that takes a robot's map from this one (/api/shared).
+    host = os.environ.get('OPTIMUS_HOST') or config.get('host','127.0.0.1')
+    server = ThreadingHTTPServer((host,port),Handler)
     # A killed viewer must not leave a robot driving on its last command.
     signal.signal(signal.SIGTERM, interrupt)
     print(f"LiDAR complet : http://localhost:{port}",flush=True)
-    if config.get('host','127.0.0.1') not in ('127.0.0.1', 'localhost'):
+    if host not in ('127.0.0.1', 'localhost'):
         print(f"Ouvert au réseau local en lecture seule (port {port})",flush=True)
     try:
         server.serve_forever()
