@@ -1305,6 +1305,9 @@ $('explore').onclick = () => {
   command('start');
 };
 $('order-release').onclick = () => { if (selected) command('release', {robot: selected}); };
+// The picked robot alone: it explores, or stops where it stands. The others are not touched.
+$('order-explore').onclick = () => { if (selected) { setMode('explore'); command('explore', {robot: selected}); } };
+$('order-park').onclick = () => { if (selected) command('park', {robot: selected}); };
 $('order-close').onclick = () => select(null);
 // Reset: the first click arms the button for three seconds, the second wipes every
 // map on the server. Nothing can be brought back, so one click is not enough.
@@ -1339,7 +1342,7 @@ async function changeScene(next) {
 // Escape always stops the robots, wherever the focus is; the robot picked is let go.
 addEventListener('keydown', event => {
   if (event.key !== 'Escape' || spectator) return;
-  if (mission?.driving) command('stop');
+  if (mission?.available) command('stop');     // even when this page believes nothing moves
   if (selected) select(null);
 });
 for (const button of document.querySelectorAll('[data-class]')) button.onclick = () => {

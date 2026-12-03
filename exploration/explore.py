@@ -1172,7 +1172,9 @@ TEXT = dict(off='Lecture seule', paused='En pause', waiting='Attend la carte', m
             enclosed='Aucun passage — attend que la voie se dégage',
             reached='Point atteint — attend un ordre', nearest='Au plus près du point demandé',
             unreachable='Point inaccessible — attend un ordre',
-            parked='À l’arrêt — attend un ordre', step='Exécute un déplacement')
+            parked='À l’arrêt — attend un ordre', step='Exécute un déplacement',
+            unplaced='Pas encore placé à côté de l’autre robot — arrêt',
+            lost='Odométrie relancée, repère perdu — reposer le robot et relancer')
 
 
 def trail_ages(worker):
@@ -1253,6 +1255,13 @@ class Explorer:
             source = getattr(worker, 'source', None)
             if worker.config.get('explore') and worker.config.get('aligned') and getattr(source, 'can_command', False):
                 self.tasks[worker.config['id']] = Task(worker, self.config)
+        # Robots driven by their own Optimus, on their own computer (viewer/shared_map.py,
+        # `"command": true`): the orders given here for them are passed on to it.
+        self.proxies = {}
+        for worker in workers.values():
+            if getattr(worker, 'can_order', False) and worker.config.get('aligned'):
+                self.proxies[worker.config['id']] = worker
+        self.ordered = set()  # those of them that this program has set in motion
         self.active = False
         self.origin = None
         self.blocked = []     # (x, y, radius, expiry wall time or None)
@@ -1262,7 +1271,8 @@ class Explorer:
         self.epochs = None    # the robots' map generations: a rebuilt map voids the memory
         self.checked_at = 0.0
         self.offsets = {}     # robot id -> offset seen at the last comparison, awaiting confirmation
-        self.placed = set()   # robots already put where their entry says they stand (`beside`)
+        self.placed = {}      # robots put where their entry says they stand (`beside`) -> restarts of
+        #                       their odometry at that moment (out_of_place)
         self.report = []      # last comparison of the maps, for the viewer
         self.generation = 0   # bumped by a reset: a plan computed before it is not published
         self.autostart = bool(self.config.get('autostart'))   # the demo sets off by itself
@@ -1274,7 +1284,7 @@ class Explorer:
         self.plan_cpu_ms = None    # of which computing in its own thread (the rest: waiting)
         self.plan_parts = {}       # wall ms of each step of that cycle (mark)
         self.marks = []
-        self.summary = dict(available=bool(self.tasks), active=False, explored_m2=0, zones=[], robots={},
+        self.summary = dict(available=bool(self.tasks or self.proxies), active=False, explored_m2=0, zones=[], robots={},
                             cell=0.25, map_version=0)
         self.grid = None           # the shared map of the last plan
         self.shown = None          # the same with each robot's own view around it, as published
@@ -1297,14 +1307,26 @@ class Explorer:
     def start(self):
         """Exploration for the whole fleet: the robots that had been sent somewhere by
         hand come back to it."""
-        if not self.tasks:
+        if not self.tasks and not self.proxies:
             return False
         for task in self.tasks.values():
             task.manual = task.step = None
         with self.lock:
             self.active = True
         self.wake.set()
+        for robot in self.proxies:
+            self.pass_on(robot, 'explore')
         return True
+
+    def pass_on(self, robot, action, **details):
+        """An order for a robot that its own Optimus drives: handed to that Optimus.
+        True when it took it."""
+        done = self.proxies[robot].order(action, **details)
+        if action == 'park':
+            self.ordered.discard(robot)
+        elif done:
+            self.ordered.add(robot)
+        return done
 
     def stop(self):
         """Everything stops, the robots sent somewhere by hand too."""
@@ -1315,6 +1337,8 @@ class Explorer:
             task.set_plan('paused')
             task.silent = 15
             task.follower = None      # a car sets off again on a route from where it stands
+        for robot in self.proxies:    # whoever set them in motion: "stop" means every robot
+            self.pass_on(robot, 'park')
         return True
 
     def goto(self, robot, x, y):
@@ -1322,6 +1346,8 @@ class Explorer:
         fleet is exploring or not. It goes to the cell it can reach that is closest to
         that point (the point itself may lie in a wall, or in what is not mapped yet),
         then stays there. False for a robot this program may not drive."""
+        if robot in self.proxies and math.isfinite(x) and math.isfinite(y):
+            return self.pass_on(robot, 'goto', x=x, y=y)
         task = self.tasks.get(robot)
         if task is None or not (math.isfinite(x) and math.isfinite(y)):
             return False
@@ -1344,6 +1370,8 @@ class Explorer:
     def park(self, robot):
         """Stop one robot where it stands, whatever the others do: it stays there until
         it is told otherwise (a point, a move, `explore`, `release`, `start`)."""
+        if robot in self.proxies:
+            return self.pass_on(robot, 'park')
         task = self.tasks.get(robot)
         if task is None:
             return False
@@ -1360,6 +1388,8 @@ class Explorer:
     def explore(self, robot):
         """Exploration for one robot. The others carry on with what they were doing: if
         the fleet was not exploring, they stay where they are (`park`)."""
+        if robot in self.proxies:
+            return self.pass_on(robot, 'explore')      # the others are not touched
         task = self.tasks.get(robot)
         if task is None:
             return False
@@ -1408,6 +1438,8 @@ class Explorer:
     def release(self, robot):
         """Take back an order given by hand: the robot explores again with the others,
         or stops if the fleet is not exploring."""
+        if robot in self.proxies:
+            return self.pass_on(robot, 'release')
         task = self.tasks.get(robot)
         if task is None:
             return False
@@ -1456,6 +1488,8 @@ class Explorer:
                 except Exception:
                     pass
             time.sleep(0.05)
+        for robot in list(self.ordered):       # those this program set in motion, no other
+            self.pass_on(robot, 'park')
         self.deadman.close()
         for thread in self.threads:        # nothing of this explorer runs once it is closed
             thread.join(timeout=5)
@@ -1912,7 +1946,7 @@ class Explorer:
             shift, yaw, lift = consistency.describe(move)
             worker.place(move, f"carte posée à côté de {other.config['name']} : {shift:.2f} m, "
                                f"{yaw:+.1f}°, {lift:+.2f} m en hauteur")
-            self.placed.add(robot)
+            self.placed[robot] = getattr(worker, 'odometry_restarts', 0)
             self.memory, placed = {}, True
         return placed
 
@@ -1968,7 +2002,7 @@ class Explorer:
             self.map_bytes = first_map
             self.body_maps = maps
             self.map_version += 1
-            self.summary = dict(available=bool(self.tasks), active=active,
+            self.summary = dict(available=bool(self.tasks or self.proxies), active=active,
                 explored_m2=round(grid.explored_m2), zones=zone_list, cell=grid.cell,
                 local_radius_m=self.config['local_radius_m'],
                 map_version=self.map_version, given_up=[[round(x, 2), round(y, 2)] for x, y in given_up],
@@ -1978,15 +2012,32 @@ class Explorer:
         with self.lock:
             summary = dict(self.summary)
         summary['robots'] = {task.id: task.public() for task in self.tasks.values()}
+        remote = False
+        for robot, worker in self.proxies.items():
+            summary['robots'][robot] = worker.task_status()
+            remote = remote or bool(summary['robots'][robot].get('busy'))
         summary['active'] = self.active
         summary['plan_ms'] = self.plan_ms
         summary['plan_cpu_ms'] = self.plan_cpu_ms
         summary['plan_parts'] = self.plan_parts
-        # Something of ours may be moving: the fleet explores, or a robot is on its way to a point.
-        orders = [task.manual for task in self.tasks.values()]
-        summary['driving'] = (self.active or any(order and not order['held'] for order in orders)
-                              or any(task.step for task in self.tasks.values()))
+        # Something of ours may be moving: a robot explores, does a move asked for by hand or
+        # is on its way to a point. Robots stopped one by one (`park`) do not count, even
+        # while the fleet's exploration is on: the page's main button offers to start again.
+        summary['driving'] = remote or any(self.busy(robot) for robot in self.tasks)
         return summary
+
+    def busy(self, robot):
+        """This robot may be moving, or set off by itself: it does a move asked for by
+        hand, it is on its way to a point, or the fleet explores and nothing holds it."""
+        task = self.tasks.get(robot)
+        if task is None:
+            return False
+        if task.step:
+            return True
+        order = task.manual
+        if order is not None:
+            return not order['held']
+        return bool(self.active)
 
     def binary(self, robot=None):
         """(map rows, version): those of the body of `robot`, or of the first body."""
@@ -2032,8 +2083,25 @@ class Explorer:
         else:
             task.command = (0.0, 0.0)
 
+    def out_of_place(self, task):
+        """Why a robot that stands in the common frame through `beside` must not be
+        driven, or None: 'unplaced' until its map has been put beside the other robot's
+        (that robot's Optimus may be unreachable), 'lost' once its odometry has restarted
+        since: it counts from somewhere else, and the frame it was given is void."""
+        if not task.worker.config.get('beside'):
+            return None
+        restarts = self.placed.get(task.id)
+        if restarts is None:
+            return 'unplaced'
+        if restarts != getattr(task.worker, 'odometry_restarts', 0):
+            return 'lost'
+        return None
+
     def drive(self, task, dt):
         config, worker, source = self.config, task.worker, task.worker.source
+        misplaced = self.out_of_place(task)
+        if misplaced:
+            return self.halt(task, misplaced)
         with task.lock:
             status, path, kind = task.status, task.path, task.kind
         if task.step:

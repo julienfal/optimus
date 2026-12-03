@@ -159,6 +159,7 @@ class MarkTests(unittest.TestCase):
     def setUp(self):
         self.stand = Stand()
         fleet = explore.Explorer.__new__(explore.Explorer)
+        fleet.proxies, fleet.ordered, fleet.placed = {}, set(), {}    # no robot driven elsewhere
         fleet.tasks = {'patrol': SimpleNamespace(worker=self.stand, body=BODY)}
         fleet.blocked = []
         self.fleet = fleet

@@ -241,6 +241,123 @@ class RemoteWorkerTests(unittest.TestCase):
             self.wait(lambda: 'injoignable' in self.remote.error)
 
 
+class PassedOnOrderTests(unittest.TestCase):
+    """A robot driven by its own Optimus: what is ordered here goes to that Optimus."""
+
+    def setUp(self):
+        self.source = RobotWorker(dict(ROBOT), None)
+        look(self.source, 0.0, 4.0, stamp=10.0)
+        with self.source.state_lock:
+            self.source.pose = [1.0, 2.0, 0.0, 0.5]
+        self.posted, self.accepted = [], True
+        doing = dict(status='moving', kind='goto', text='Va au point · 3 m', goal=[3.0, 4.0, 0.0], path=[],
+                     remaining=3.0, v=0.2, w=0.0, manual=[3.0, 4.0, 0.0])
+        self.doing = doing
+
+        def fetch(url):
+            body, header_bytes = export(self.source, task=dict(doing, busy=True))
+            return {'X-Metadata-Bytes': str(header_bytes), 'X-Version': '0', 'X-Epoch': '0'}, body
+
+        def post(url, payload):
+            self.posted.append((url, payload))
+            return dict(ok=self.accepted, exploration=dict(driving=True, robots=dict(far=doing)))
+
+        for name, fake in (('fetch', fetch), ('post', post)):
+            patch = mock.patch.object(shared_map, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.source.stop)
+
+    def explorer(self, command):
+        config = dict(ROBOT, id='near', source='remote', url='http://robot:8090', remote_id='far',
+                      poll_s=0.05, map_poll_s=0, aligned=True, command=command)
+        remote = RemoteWorker(config, None)
+        explorer = Explorer(dict(near=remote))
+        self.addCleanup(remote.stop)
+        self.addCleanup(explorer.close)
+        return explorer, remote
+
+    def orders(self):
+        return [(url, payload['action'], payload.get('robot')) for url, payload in self.posted]
+
+    def test_explore_stop_and_a_point_go_to_the_robots_own_optimus(self):
+        explorer, remote = self.explorer(command=True)
+        there = 'http://robot:8090/api/explore'
+        self.assertTrue(explorer.status()['available'])
+        self.assertTrue(explorer.start())
+        self.assertTrue(explorer.goto('near', 3.0, 4.0))
+        self.assertEqual(self.posted[-1][1], dict(action='goto', robot='far', x=3.0, y=4.0))
+        self.assertTrue(explorer.release('near'))
+        self.assertTrue(explorer.park('near'))
+        self.assertTrue(explorer.explore('near'))
+        self.assertEqual(self.orders(), [(there, 'explore', 'far'), (there, 'goto', 'far'), (there, 'release', 'far'),
+                                         (there, 'park', 'far'), (there, 'explore', 'far')])
+        # What the robot does comes back from its Optimus, for the page.
+        status = explorer.status()
+        self.assertEqual(status['robots']['near'], dict(self.doing, busy=True))
+        self.assertTrue(status['driving'])
+        self.assertTrue(explorer.stop())
+        self.assertEqual(self.orders()[-1], (there, 'park', 'far'))
+        self.assertFalse(remote.task_status()['busy'])                # stopped, until its Optimus says more
+        self.assertFalse(explorer.step('near', distance_m=0.5))       # not offered from here
+
+    def test_a_refusal_is_reported_and_closing_stops_what_was_set_in_motion(self):
+        explorer, remote = self.explorer(command=True)
+        self.accepted = False
+        self.assertFalse(explorer.goto('near', 3.0, 4.0))            # refused there: not an operator
+        self.accepted = True
+        self.assertTrue(explorer.explore('near'))
+        self.posted.clear()
+        explorer.close()
+        self.assertEqual(self.orders(), [('http://robot:8090/api/explore', 'park', 'far')])
+
+    def test_nothing_is_ever_posted_without_the_scenes_leave(self):
+        explorer, remote = self.explorer(command=False)
+        self.assertFalse(explorer.status()['available'])
+        self.assertFalse(explorer.start())
+        self.assertFalse(explorer.goto('near', 3.0, 4.0))
+        self.assertFalse(remote.order('explore'))
+        explorer.stop()
+        explorer.close()
+        self.assertEqual(self.posted, [])
+
+
+class BusyTests(unittest.TestCase):
+    def busy(self, active, manual=None, step=None):
+        task = SimpleNamespace(manual=manual, step=step)
+        return Explorer.busy(SimpleNamespace(tasks=dict(a=task), active=active), 'a')
+
+    def test_a_robot_stopped_by_hand_is_not_busy_even_while_the_fleet_explores(self):
+        self.assertTrue(self.busy(True))
+        self.assertFalse(self.busy(False))
+        self.assertFalse(self.busy(True, manual=dict(held='parked')))
+        self.assertTrue(self.busy(False, manual=dict(held=None)))       # on its way to a point
+        self.assertTrue(self.busy(False, step=object()))                # a move asked for by hand
+        self.assertFalse(Explorer.busy(SimpleNamespace(tasks={}, active=True), 'nobody'))
+
+
+class OutOfPlaceTests(unittest.TestCase):
+    def reason(self, placed, beside=True, restarts=0):
+        config = dict(id='scout', beside=dict(robot='patrol', offset=[0, 1, 0]) if beside else None)
+        task = SimpleNamespace(id='scout', worker=SimpleNamespace(config=config, odometry_restarts=restarts))
+        return Explorer.out_of_place(SimpleNamespace(placed=placed), task)
+
+    def test_a_robot_is_driven_only_once_placed_and_until_its_odometry_restarts(self):
+        self.assertIsNone(self.reason({}, beside=False))
+        self.assertEqual(self.reason({}), 'unplaced')
+        self.assertIsNone(self.reason(dict(scout=0)))
+        self.assertEqual(self.reason(dict(scout=0), restarts=1), 'lost')
+
+    def test_a_worker_counts_the_restarts_of_its_odometry(self):
+        worker = RobotWorker(dict(ROBOT), None)
+        try:
+            for counter in (4, 4, 5):
+                worker.reset(counter)
+            self.assertEqual((worker.odometry_restarts, worker.epoch), (1, 1))
+        finally:
+            worker.stop()
+
+
 class BesideTests(unittest.TestCase):
     def worker(self, robot, pose, floor_z, beside=None):
         cache = SimpleNamespace(ground_at=lambda xy, radius: np.array([floor_z], dtype=np.float32))
@@ -250,7 +367,7 @@ class BesideTests(unittest.TestCase):
         return worker
 
     def place(self, workers):
-        explorer = SimpleNamespace(placed=set(), memory=dict(seen=1))
+        explorer = SimpleNamespace(placed={}, memory=dict(seen=1))
         robots = [dict(id=worker.config['id'], pose=worker.pose) for worker in workers]
         return explorer, Explorer.place_beside(explorer, workers, robots)
 
@@ -262,7 +379,7 @@ class BesideTests(unittest.TestCase):
                             beside=dict(robot='patrol', offset=[0.0, 1.5, 90.0]))
         explorer, placed = self.place([anchor, other])
         self.assertTrue(placed)
-        self.assertEqual((explorer.placed, explorer.memory, anchor.placed), ({'scout'}, {}, []))
+        self.assertEqual((explorer.placed, explorer.memory, anchor.placed), ({'scout': 0}, {}, []))
         move, text = other.placed[0]
         pose = carry(move, np.zeros((0, 3)), np.eye(3), np.zeros(3), other.pose)[3]
         np.testing.assert_allclose(pose[:2], [8.5, 5.0], atol=1e-9)
@@ -281,7 +398,7 @@ class BesideTests(unittest.TestCase):
             other = self.worker('scout', [1.0, 1.0, 0.0, 0.0], floor_z=floor_z, beside=beside)
             explorer, placed = self.place([anchor, other])
             self.assertFalse(placed)
-            self.assertEqual((explorer.placed, other.placed), (set(), []))
+            self.assertEqual((explorer.placed, other.placed), ({}, []))
 
 
 class PlacedFrameTests(unittest.TestCase):

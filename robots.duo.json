@@ -1,0 +1,78 @@
+{
+  "host": "127.0.0.1",
+  "port": 8094,
+  "label": "Duo",
+  "title": "Le Patrol et le Scout sur une carte commune — ils ne bougent que sur ordre : Explorer, ou un robot choisi puis un clic sur la carte",
+  "ground_workers": 2,
+  "semantic_classes": "indoor",
+  "robots": [
+    {
+      "id": "patrol",
+      "name": "Patrol · carte de son Orin",
+      "color": "#65e5c4",
+      "source": "remote",
+      "url": "http://192.168.13.22:8090",
+      "remote_id": "patrol",
+      "body": "hunter_2",
+      "height_m": 1.3,
+      "safety_m": 0.05,
+      "aligned": true,
+      "elevation_cell_m": 0.125,
+      "cache_radius_m": 30,
+      "command": true
+    },
+    {
+      "id": "scout",
+      "name": "Scout · Ouster",
+      "color": "#ffb454",
+      "source": "zenoh",
+      "endpoint": [
+        "tcp/192.168.1.107:7447"
+      ],
+      "key_prefix": "scout",
+      "topic": "ouster/points",
+      "tf_topic": "/tf",
+      "tf_static_topic": "/tf_static",
+      "odom_topic": "rko_lio/odom",
+      "reset_topic": "rko_lio/reset_count",
+      "frame": "scout/odom",
+      "base_frame": "scout/base_link",
+      "body": "scout_2",
+      "aligned": true,
+      "alignment": [
+        0,
+        0,
+        0
+      ],
+      "beside": {
+        "robot": "patrol",
+        "offset": [
+          0.0,
+          1.5,
+          0.0
+        ]
+      },
+      "min_range_m": 0.7,
+      "dynamic_ratio": 0.25,
+      "cache_radius_m": 30,
+      "voxel_m": 0.05,
+      "elevation_cell_m": 0.125,
+      "prediction_voxel_m": 0.2,
+      "history_seconds": 10,
+      "history_max_scans": 120,
+      "map_points_max": 600000,
+      "cmd_vel_topic": "cmd_vel",
+      "explore": true,
+      "speed_mps": 0.3
+    }
+  ],
+  "exploration": {
+    "speed_mps": 0.3,
+    "turn_rps": 0.5,
+    "radius_m": 20,
+    "robot_radius_m": 0.45,
+    "safety_m": 0.1,
+    "margin_m": 0.5,
+    "blind_radius_m": 1.2
+  }
+}

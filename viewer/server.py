@@ -230,7 +230,10 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self.send_error(400)
                 return
-            data, header_bytes = shared_map.export(worker, score, since, epoch)
+            task = EXPLORER.tasks.get(worker.config['id'])
+            # busy: the robot may be moving, for the "Arrêter" button of the Optimus that asks
+            doing = dict(task.public(), busy=EXPLORER.busy(task.id)) if task else None
+            data, header_bytes = shared_map.export(worker, score, since, epoch, doing)
             headers = {'X-Metadata-Bytes': str(header_bytes)}
             content_type = 'application/octet-stream'
         elif path == '/api/explore/map':
@@ -326,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """/api/explore {"action": "start" | "stop" | "reset"}, {"action": "goto", "robot": id, "x": m, "y": m},
-        {"action": "release", "robot": id}, /api/scene {"scene": "live" | "irl" | "demo" | "camp"} and
+        {"action": "release" | "explore" | "park", "robot": id}, /api/scene {"scene": "live" | "irl" | "demo" | "camp"} and
         /api/semantic {"robot": id, "since": revision the page has}.
         Only from the machine that runs the viewer, or from an operator's address."""
         path = self.path.split('?')[0]
@@ -357,13 +360,16 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in SCENES:
                     raise KeyError(name)
                 action = functools.partial(switch_scene, name)
-            elif body.get('action') in ('goto', 'release'):
-                # One robot sent to a point of the map by hand, or handed back to the fleet.
+            elif body.get('action') in ('goto', 'release', 'explore', 'park'):
+                # One robot: sent to a point of the map by hand, handed back to the fleet,
+                # set to explore, or stopped where it stands.
                 robot = body['robot']
                 if not isinstance(robot, str):
                     raise ValueError(robot)
-                action = (functools.partial(EXPLORER.release, robot) if body['action'] == 'release'
-                          else functools.partial(EXPLORER.goto, robot, float(body['x']), float(body['y'])))
+                if body['action'] == 'goto':
+                    action = functools.partial(EXPLORER.goto, robot, float(body['x']), float(body['y']))
+                else:
+                    action = functools.partial(getattr(EXPLORER, body['action']), robot)
             else:
                 explorer = EXPLORER
                 action = {'start': explorer.start, 'stop': explorer.stop, 'reset': explorer.reset}[body.get('action')]

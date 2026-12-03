@@ -40,6 +40,7 @@ class Robot:
 def fleet(*robots):
     config = dict(explore.DEFAULTS)
     explorer = explore.Explorer.__new__(explore.Explorer)
+    explorer.proxies, explorer.ordered, explorer.placed = {}, set(), {}    # no robot driven elsewhere
     explorer.config, explorer.active, explorer.grid = config, False, None
     explorer.tasks = {robot.config['id']: explore.Task(robot, config) for robot in robots}
     explorer.lock, explorer.wake = threading.Lock(), threading.Event()

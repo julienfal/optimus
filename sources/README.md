@@ -71,7 +71,8 @@ commune demande donc trois choses.
      "remote_id": "patrol", "body": "hunter_2", "aligned": true, "elevation_cell_m": 0.125 }
    ```
 
-   Il ne fait que des `GET` : rien n'est jamais envoyé au robot. `poll_s` (2 s) et
+   Il ne fait que des `GET` : rien n'est jamais envoyé au robot (sauf avec
+   `"command": true`, plus bas). `poll_s` (2 s) et
    `map_poll_s` (10 s, 0 pour ne jamais demander le nuage de la carte, qui ne sert qu'à
    la page) règlent le débit. Tous les robots d'une scène ont la même `elevation_cell_m`.
 2. **Dire où un robot est par rapport à l'autre, une fois.** On pose les robots côte à
@@ -95,6 +96,34 @@ replacé sur l'horloge d'ici par son âge, sans que les deux ordinateurs aient l
 
 `robots.fusion.json` : le Patrol par la carte de son Orin, le Scout par Zenoh (son nuage
 brut), en lecture seule — ni `cmd_vel_topic` ni `explore`.
+
+### Commander les robots d'une seule page (`robots.duo.json`)
+
+La même scène, où la page conduit les deux robots : un robot choisi, puis **Explorer**,
+**Arrêter** ou un clic sur la carte ; le bouton principal et Échap valent pour tous.
+
+- **Le robot `remote`** reste conduit par son propre Optimus : la boucle de conduite et
+  les contrôles sur le scan en direct ne quittent pas l'ordinateur de son LiDAR. Avec
+  `"command": true`, les ordres donnés ici lui sont passés par son `POST /api/explore`
+  (`explore`, `park`, `goto`, `release`), et ce qu'il en fait (état, trajet, objectif)
+  revient avec sa carte (`task` dans l'en-tête de `/api/shared/<id>`). Son Optimus doit
+  compter la machine d'ici parmi ses `OPTIMUS_OPERATORS`. Le point d'un `goto` est passé
+  tel quel : le repère commun est celui de ce robot (pas d'`alignment` sur lui).
+- **L'autre robot** (`cmd_vel_topic`, `explore`) est conduit d'ici, sur la carte commune.
+  Tant qu'il n'est pas placé par `beside`, il ne roule pas (« Pas encore placé à côté de
+  l'autre robot ») ; si son odométrie repart de zéro, il s'arrête (« Odométrie relancée,
+  repère perdu ») : le reposer à côté de l'autre et relancer cet Optimus.
+- **Ce que ce montage ne fait pas.** Les deux robots ne se partagent pas les zones : le
+  robot `remote` explore sur sa propre carte, l'autre sur la carte commune, et ils
+  peuvent viser le même endroit. Un ordre passé tient si cette machine s'éteint ou perd
+  le réseau : le robot `remote` continue sous son Optimus (l'arrêter depuis sa page, ou
+  par son arrêt d'urgence) ; à une fermeture propre, les robots mis en mouvement d'ici
+  reçoivent `park`. Pour le robot conduit d'ici, un réseau perdu n'est couvert que par
+  son propre chien de garde sur `cmd_vel`.
+
+Essayé en simulation seulement (deux Optimus sur un PC, 3 déc. 2026) : un point, un arrêt,
+l'exploration d'un seul robot, celle des deux et l'arrêt général arrivent au bon robot,
+et aucun ne bouge après un arrêt. Pas encore essayé sur les robots réels.
 
 Mesuré en simulation (deux Optimus sur un PC, 3 déc. 2026) : un robot posé avec 0,3 m et
 4° d'erreur de ruban est recalé à 8 cm et 0,2° en 15 s, cartes concordantes à 86 % ;

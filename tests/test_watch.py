@@ -164,6 +164,7 @@ class RoundTests(unittest.TestCase):
         class Stub:
             kind, goal = 'explore', None
         explorer = explore.Explorer.__new__(explore.Explorer)       # the planner alone: no thread, no robot
+        explorer.proxies, explorer.ordered, explorer.placed = {}, set(), {}    # no robot driven elsewhere
         explorer.config, explorer.origin, explorer.sweep = config, (0.0, 0.0), None
         searches = []
         for pose in poses.values():

@@ -219,6 +219,7 @@ class RobotWorker:
             self.cache.restore(geometry)
         self.epoch = 0
         self.reset_counter = None
+        self.odometry_restarts = 0   # its frame is another one after each (exploration: out_of_place)
         self.first_received = None
         self.last_received = None
         self.rate_window = deque()
@@ -270,6 +271,7 @@ class RobotWorker:
         with self.state_lock:
             if self.reset_counter is not None and counter != self.reset_counter:
                 self.epoch += 1
+                self.odometry_restarts += 1
             self.reset_counter = counter
 
     def restart(self):

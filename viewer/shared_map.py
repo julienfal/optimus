@@ -13,9 +13,16 @@ own, without its scans: it asks the first one for what the map is made of.
   fuses. It polls that address and stands in `WORKERS` like any robot: the explorer fuses
   its columns with the others' (`build_map`), the page draws its map.
 
-Nothing is ever sent to the robot: only GET requests. Its map is in the frame of its own
-odometry and is not moved here: the robots of the fusing Optimus are set on it (the
-explorer's `recheck` takes it as the reference, see `integrated`).
+By default nothing is ever sent to the robot: only GET requests. With `"command": true`
+in its entry, the orders given on the page of the fusing Optimus for that robot (explore,
+stop, go to a point) are passed on to the Optimus that builds its map, which drives it as
+if its own page had been clicked: the planning, the driving and every check on the live
+scan stay next to the robot's lidar. That Optimus must list the fusing machine among its
+operators (OPTIMUS_OPERATORS).
+
+Its map is in the frame of its own odometry and is not moved here: the robots of the
+fusing Optimus are set on it (the explorer's `recheck` takes it as the reference, see
+`integrated`). A point of the common map is therefore the same point for that robot.
 
 The Patrol parked in its hall holds 12 384 columns (3 Dec 2026). In simulation, the 5 800
 columns a parked robot looks at make 34 KB every 2 s once the server has gzipped them.
@@ -49,8 +56,9 @@ def packed_keys(rows):
     return index[:, 0]*(2*OFFSET)+index[:, 1]
 
 
-def export(worker, score=SCORE, since=None, epoch=None):
+def export(worker, score=SCORE, since=None, epoch=None, task=None):
     """(bytes, length of the JSON at their start): a robot's map for another Optimus.
+    task: what the robot is doing (exploration/explore.py, Task.public), if it is driven here.
 
     After the JSON, the columns as float32, field after field (`count` values of the x
     index, then of the y index...). `since` and `epoch` are what the asker already has:
@@ -90,7 +98,7 @@ def export(worker, score=SCORE, since=None, epoch=None):
     for field in (FOUND_AGO_FIELD, SLICE_AGE_FIELD):
         rows[:, field] = np.round(rows[:, field]/AGE_STEP_S)*AGE_STEP_S
     meta.update(full=full, latest=latest, count=len(rows), fields=rows.shape[1], trail=trail,
-                trail_ages=ages, drops=drops)
+                trail_ages=ages, drops=drops, task=task)
     header = json.dumps(meta).encode()
     return header+np.ascontiguousarray(rows.T).tobytes(), len(header)
 
@@ -112,6 +120,19 @@ def fetch(url):
     if headers.get('Content-Encoding') == 'gzip' and not headers.get('X-Packed'):
         body = gzip.decompress(body)
     return headers, body
+
+
+def post(url, payload):
+    """The JSON answer to a JSON POST."""
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+                                     headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=TIMEOUT_S) as answer:
+        return json.loads(answer.read())
+
+
+# What the page shows of a robot driven elsewhere before its Optimus has said what it does.
+NO_TASK = dict(status='waiting', kind='explore', text='En attente de son Optimus', goal=None, path=[],
+               remaining=0.0, v=0.0, w=0.0, manual=None, busy=False)
 
 
 class MapMirror:
@@ -218,7 +239,10 @@ class RemoteWorker(RobotWorker):
     def __init__(self, config, pool):
         config.setdefault('frame', 'distant')
         self.address = config['url'].rstrip('/')
-        self.remote_id = urllib.parse.quote(config.get('remote_id', config['id']))
+        self.remote_name = config.get('remote_id', config['id'])
+        self.remote_id = urllib.parse.quote(self.remote_name)
+        self.can_order = bool(config.get('command'))    # orders given here are passed on to its Optimus
+        self.remote_task = None       # what its Optimus says the robot is doing
         self.remote_epoch = None
         self.cursor = None            # newest column time received
         self.map_version = 0
@@ -233,6 +257,33 @@ class RemoteWorker(RobotWorker):
     def reanchor(self, move, text):
         """Its map belongs to the Optimus that builds it: never moved here."""
         self.note('carte distante : pas de recalage ici')
+
+    def order(self, action, **details):
+        """Pass an order on to the Optimus that drives this robot: 'explore', 'park',
+        'goto' (x, y: the common frame is this robot's own) or 'release'; the answer of
+        POST /api/explore there. False when this scene may not command the robot
+        (`"command": true`), or when that Optimus refuses or does not answer."""
+        if not self.can_order:
+            return False
+        try:
+            answer = post(f'{self.address}/api/explore', dict(action=action, robot=self.remote_name, **details))
+        except (OSError, ValueError) as error:
+            self.note(f'ordre « {action} » non transmis : {error}')
+            return False
+        done = bool(answer.get('ok'))
+        exploration = answer.get('exploration') or {}
+        task = exploration.get('robots', {}).get(self.remote_name)
+        if task is not None and done:
+            # Until its Optimus says so itself (the next `poll`): an order to go may move it.
+            busy = action in ('explore', 'goto') or (action == 'release' and bool(exploration.get('active')))
+            with self.state_lock:
+                self.remote_task = dict(task, busy=busy)
+        return done
+
+    def task_status(self):
+        """What the robot is doing, as its Optimus tells it (Task.public over there)."""
+        with self.state_lock:
+            return dict(self.remote_task or NO_TASK)
 
     def snapshots(self):
         """Nothing to copy for the page: `poll` fills what it shows."""
@@ -262,6 +313,7 @@ class RemoteWorker(RobotWorker):
             self.cache_epoch = self.epoch
             self.remote_epoch = self.cursor = self.cloud_version = self.map_asked_at = None
             with self.state_lock:
+                self.remote_task = None
                 self.map_bytes = self.elevation_bytes = b''
                 self.map_epoch = self.epoch
                 self.map_version = 0
@@ -294,6 +346,7 @@ class RemoteWorker(RobotWorker):
         with self.state_lock:
             self.pose = meta['pose']
             self.trail = meta['trail']
+            self.remote_task = meta.get('task')
             # trail_ages (exploration/explore.py) reads the ages back as scan_stamp-stamp.
             self.trail_stamps = None if ages is None else [-age for age in ages]
             self.scan_stamp = 0.0

@@ -149,7 +149,7 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #order i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--robot); }
 #order span { overflow: hidden; text-overflow: ellipsis; }
 #order button { padding: 5px 9px; border-radius: 999px; }
-#order-release { color: var(--text); background: rgba(255, 255, 255, .09); }
+#order-explore, #order-park, #order-release { color: var(--text); background: rgba(255, 255, 255, .09); }
 #order-close { padding: 5px 6px; }
 
 #count, #explored {
