@@ -143,6 +143,12 @@ class AbsentTests(unittest.TestCase):
         fleet.absent = {'scout': 40.0}
         self.assertEqual(fleet.heading_elsewhere(workers), [])
 
+    def test_a_silent_robot_looks_at_nothing_for_the_heat_map(self):
+        robots = [dict(id='patrol', pose=(1.0, 2.0, 0.0, 0.0)),
+                  dict(id='scout', pose=(5.0, 0.0, 0.0, 0.0), absent=True),
+                  dict(id='late', pose=None)]
+        self.assertEqual(explore.looking(robots), [(1.0, 2.0, 0.0, 0.0)])
+
 
 def seen(size=10.0, height=lambda x, y: 0*x, standing=(), hidden=()):
     """Rows of SpatialCache.local_columns: what a robot's last scans saw around it.

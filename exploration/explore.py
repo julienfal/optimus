@@ -602,6 +602,11 @@ def passages(grid, robots, owners, config):
     return limits, others
 
 
+def looking(robots):
+    """The poses the heat map takes a look from: those of the robots that still send scans."""
+    return [robot['pose'] for robot in robots if robot['pose'] and not robot.get('absent')]
+
+
 def absent_robots(workers, robots, now, after_s):
     """The robots that have gone silent: {robot id: seconds since its last scan}, for
     those whose last scan (`completed_at` of its worker, time.monotonic()) is older than
@@ -1663,7 +1668,9 @@ class Explorer:
         if grid is None:
             return
         if self.sectors is not None:
-            self.sectors.update(grid, now, [robot['pose'] for robot in robots])
+            # A robot that has gone silent looks at nothing: the ground around its last place
+            # warms up like any other (absent_robots).
+            self.sectors.update(grid, now, looking(robots))
             if not self.sectors.implicit:
                 self.sectors.rate(grid, grid.zones)
         # A robot that still holds obstacle evidence where another has since seen
