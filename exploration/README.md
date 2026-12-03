@@ -190,6 +190,46 @@ pas se décaler de côté pour gagner les derniers centimètres. Si aucune manœ
 mène sur la carte du moment, il attend (« Aucune manœuvre possible ») que la carte
 s'ouvre, jusqu'à `patience_s`.
 
+### Secteurs : ce qui est connu, ce qui reste à identifier, ce qui compte le plus (`sectors.py`)
+
+Tout le terrain d'une mission ne se vaut pas. `"sectors"`, dans le bloc
+`"exploration"` d'une scène, le dit avec trois sortes de zones (`rect` ou `circle`,
+dans le repère commun) :
+
+| `kind` | Sens | Effet |
+|---|---|---|
+| `known` | l'équipe y est déjà passée | rien n'y est à explorer : aucune frontière n'y naît |
+| `unknown` | à identifier, `priority` (1 par défaut) | son terrain a cette importance tant qu'aucun robot ne l'a vu |
+| `key` | point clé : une porte, un carrefour, une enceinte | importance `priority` dedans, et autour d'elle la même qui décroît jusqu'à `pull_m` (40 m) : le terrain qui mène à une porte compte parce qu'il y mène |
+
+De là vient un nombre par mètre carré, son **importance** : 0 dans une zone connue
+et partout où un robot a déjà regardé, sinon la plus forte des valeurs ci-dessus.
+Chaque zone de frontière reçoit l'importance de ce qu'elle révélerait (la plus forte
+à moins de 3 m d'elle), et le coût ci-dessus devient :
+
+```
+coût = … − priority_m × importance de la zone          (priority_m : 25 m par point)
+```
+
+Un point clé est **identifié** quand `identified` (80 %) de sa surface a été vue ; il
+cesse alors d'attirer. L'intérieur d'un bâtiment vu de tous les côtés compte comme vu
+(`hole_m2`). La page reçoit les mêmes nombres (`GET /api/explore/importance`) : ce
+qui est dessiné est ce sur quoi les robots décident.
+
+**La carte de ce qui est connu.** Une zone `known` sans carte, c'est seulement « rien
+à explorer ici » : les robots n'y verraient pas leur chemin au-delà de la portée de
+leur LiDAR. L'explorateur demande donc cette carte à la première source qui sait la
+donner (`survey`) et la joint aux colonnes des robots, en premier : ce qu'un robot
+voit maintenant l'emporte. Un monde de démo connaît son propre sol
+(`World.survey`) ; pour de vrais robots il faudrait la carte d'une session
+précédente, ce qui n'est pas fait.
+
+**Mesuré sur la Démo 3** (3 déc. 2026, un essai de chaque, trois robots à 1,2 m/s) :
+les deux portes identifiées à 42 et 44 s avec l'importance, 46 et 52 s sans
+(`priority_m: 0`) ; le carrefour à 84 s contre 94 ; le dépôt à 124 s contre 140. Le
+gain est modeste parce que ce monde mène de toute façon aux portes : ce sont les
+seuls passages.
+
 ## 3. Trajet et conduite
 
 - **Trajet** : Dijkstra sur la carte de coût depuis la cellule du robot (les autres
@@ -373,6 +413,8 @@ suivre) ; rien n'a encore roulé sur le vrai robot.
 | `standing_s` | 3 | carte commune : ce qu'un robot a vu tenir quelque part y figure ce temps-là après son dernier retour ; ensuite seul ce qui est resté 2 s est gardé |
 | `recheck_s` | 20 | période de comparaison des cartes entre robots |
 | `autostart` | non | part sans attendre le bouton (démo) |
+| `sectors` | aucun | zones connues, à identifier et points clés (« Secteurs ») : `{"front": ligne, "areas": [...], "pull_m": 40, "identified": 0.8}` |
+| `priority_m` | 25 | mètres de trajet que vaut un point d'importance d'une zone ; 0 : l'importance ne joue pas |
 
 Les autres (`gain_weight`, `rival_weight`, `sticky_m`, `lookahead_m`…) sont
 commentés dans `DEFAULTS`, en tête de `explore.py`.

@@ -184,6 +184,33 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .contact.alert { border-color: rgba(255, 77, 94, .6); }
 .contact.lost { opacity: .5; }
 .contact.lost i { background: none; box-shadow: inset 0 0 0 1.5px var(--kind); }
+/* Sectors: the key areas still to identify, under the minimap, what matters most first. */
+#sectors { position: absolute; top: 189px; right: 0; width: 236px; display: flex; flex-direction: column; gap: 3px;
+           font-size: 12px; font-variant-numeric: tabular-nums; pointer-events: none; }
+#sectors[hidden] { display: none; }
+#sectors .head { display: flex; justify-content: space-between; padding: 0 3px 3px; color: var(--muted); }
+#sectors .bar { height: 3px; margin: 0 3px 4px; border-radius: 2px; background: rgba(255, 77, 94, .28); overflow: hidden; }
+#sectors .bar::before { content: ""; display: block; height: 100%; width: calc(var(--share) * 100%); background: #3ddc97;
+                        transition: width .6s; }
+.sector { pointer-events: auto; position: relative; display: grid; grid-template-columns: 7px auto 1fr auto; align-items: center;
+          gap: 8px; width: 100%; padding: 6px 9px 8px; text-align: left; color: var(--text); border-radius: 9px; overflow: hidden;
+          background: var(--panel); border: 1px solid var(--line); backdrop-filter: blur(14px); }
+.sector:hover { border-color: rgba(255, 255, 255, .2); }
+.sector i { width: 7px; height: 7px; border-radius: 50%; background: var(--heat); box-shadow: 0 0 0 3px color-mix(in srgb, var(--heat) 25%, transparent); }
+.sector b { font-weight: 500; }
+.sector em { display: flex; gap: 3px; justify-content: flex-end; }
+.sector u { width: 7px; height: 7px; border-radius: 2px; }
+.sector span { color: var(--muted); white-space: nowrap; }
+.sector::after { content: ""; position: absolute; left: 0; bottom: 0; height: 2px; width: calc(var(--share) * 100%);
+                 background: var(--heat); transition: width .6s; }
+.sector.done { opacity: .6; }
+.sector.done i { background: #3ddc97; box-shadow: none; }
+.sector.done::after { background: #3ddc97; }
+#legend-importance { align-items: center; gap: 8px; padding: 0 6px; color: var(--muted); font-size: 12px; }
+#legend-importance span { display: inline-flex; align-items: center; gap: 6px; }
+#legend-importance span i { width: 8px; height: 8px; border-radius: 2px; }
+#legend-importance .ramp { width: 72px; height: 6px; border-radius: 3px;
+                           background: linear-gradient(90deg, rgba(224, 150, 62, .35), #fa7442, #ff4d5e); }
 #alert { position: absolute; top: 0; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 15px 7px 12px;
          display: flex; align-items: center; gap: 9px; border-radius: 999px; font-weight: 500; white-space: nowrap;
          color: #ffe3e6; background: rgba(255, 77, 94, .16); border: 1px solid rgba(255, 77, 94, .6);
@@ -211,7 +238,7 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
   #robots { flex-direction: row; top: auto; bottom: 0; left: 0; right: 0; width: auto;
             overflow-x: auto; overflow-y: hidden; }
   .robot { width: 132px; }
-  #count, #explored, #contacts { display: none; }
+  #count, #explored, #contacts, #sectors { display: none; }
   #alert { max-width: 100%; white-space: normal; z-index: 1; }
   #order { bottom: auto; top: 0; }
   #minimap { width: 132px; height: 99px; }

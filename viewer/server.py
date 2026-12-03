@@ -46,12 +46,16 @@ from viewer.stream_worker import RobotWorker, ground_pool, calculate_ground
 
 ROOT = project.ROOT                    # configuration files
 WEB = Path(__file__).parent / 'web'    # the page
-SCENES = dict(live='robots.json', irl='robots.irl.json', demo='robots.demo.json', camp='robots.camp.json')   # scene -> configuration file
+SCENES = dict(live='robots.json', irl='robots.irl.json', demo='robots.demo.json', camp='robots.camp.json',
+              front='robots.front.json')   # scene -> configuration file
 LABELS = dict(live=('Direct', 'Les robots en direct'),
               irl=('IRL', 'Les robots physiques, en direct — ils ne bougent que sur ordre'),
               demo=('Démo 1', 'Démo 1 — un quartier simulé, trois robots l’explorent ; rien n’est envoyé aux vrais robots'),
               camp=('Démo 2', 'Démo 2 — un bivouac en forêt : trois robots font des rondes à 50 m autour de la tente '
-                              'et repèrent qui s’en approche ; rien n’est envoyé aux vrais robots'))
+                              'et repèrent qui s’en approche ; rien n’est envoyé aux vrais robots'),
+              front=('Démo 3', 'Démo 3 — à gauche la zone alliée, déjà connue ; à droite la zone non identifiée : '
+                               'trois robots l’explorent en commençant par ce qui compte le plus (portes, carrefour, '
+                               'dépôt) ; rien n’est envoyé aux vrais robots'))
 SCENE = None       # name of the scene being shown
 WORKERS = {}       # its robots,
 SOURCES = []       # their transports,
@@ -243,6 +247,11 @@ class Handler(BaseHTTPRequestHandler):
             data, version = EXPLORER.binary(query.get('robot', [None])[0])
             headers = {'X-Version': str(version-version % REMOTE_EXPLORE_EVERY if spectator else version)}
             content_type = 'application/octet-stream'
+        elif path == '/api/explore/importance':
+            # How much each square metre still to identify matters (exploration/sectors.py)
+            data, version = EXPLORER.importance()
+            headers = {'X-Version': str(version)}
+            content_type = 'application/octet-stream'
         elif path.startswith('/api/camera/') or (path.startswith('/api/cloud/') and path.endswith('/rgb')):
             # What a robot's camera sees (RGB bytes, shrunk), or its map painted with it
             # (x, y, z, packed colour). Asking keeps the images coming for a few seconds.
@@ -330,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """/api/explore {"action": "start" | "stop" | "reset"}, {"action": "goto", "robot": id, "x": m, "y": m},
-        {"action": "release" | "explore" | "park", "robot": id}, /api/scene {"scene": "live" | "irl" | "demo" | "camp"} and
+        {"action": "release" | "explore" | "park", "robot": id}, /api/scene {"scene": "live" | "irl" | "demo" | "camp" | "front"} and
         /api/semantic {"robot": id, "since": revision the page has}.
         Only from the machine that runs the viewer, or from an operator's address."""
         path = self.path.split('?')[0]

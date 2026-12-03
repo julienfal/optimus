@@ -22,9 +22,15 @@ autour d'un poste pour signaler qui s'en approche.
 - **Surveiller** : des rondes dans un rayon donné autour d'un poste ; les
   personnes vues par les robots deviennent des contacts, identifiés comme alliés
   ou ennemis, avec une alerte quand un ennemi entre dans le cercle intérieur.
-- **Montrer** : deux démos locales lancées d'un bouton, sans aucun robot réel —
+- **Explorer d'abord ce qui compte** : la scène dit quel terrain l'équipe connaît
+  déjà et lequel reste à identifier, et où sont les points clés (une porte, un
+  carrefour, un dépôt). Les robots ne perdent pas de temps dans ce qui est connu
+  et vont d'abord où l'importance est la plus forte ; la carte montre cette
+  importance.
+- **Montrer** : trois démos locales lancées d'un bouton, sans aucun robot réel —
   un quartier simulé à explorer (Démo 1), un bivouac en forêt à surveiller
-  (Démo 2).
+  (Démo 2), une zone alliée connue et une zone non identifiée à explorer par
+  ordre d'importance (Démo 3).
 
 ## Démarrer
 
@@ -34,6 +40,7 @@ Machine prévue : Linux ARM64 (NVIDIA Jetson / Thor), Python 3.12, `g++`, NumPy.
 python3 tools/install_dependencies.py    # une fois : SciPy et Zenoh dans vendor/
 ./run_local.sh robots.demo.json          # démo 1, le quartier, sans robot : http://localhost:8091
 ./run_local.sh robots.camp.json          # démo 2, le bivouac en forêt
+./run_local.sh robots.front.json         # démo 3, zone alliée connue et zone non identifiée
 ./run_local.sh robots.demo.car.json      # démo 1 avec des robots voiture (Hybrid A*, marche arrière)
 ./run_local.sh robots.irl.json           # les robots physiques : http://localhost:8092
 ./run_local.sh robots.fusion.json        # carte commune du Patrol et du Scout : http://localhost:8093
@@ -45,9 +52,17 @@ PORT=8091 ./run_local.sh                 # idem sur un autre port
 ```
 
 `run_local.sh` compile le module natif au besoin, puis lance `python3 -m
-viewer.server`. Quatre boutons de la page passent d'une scène à l'autre sans
+viewer.server`. Les boutons de la page passent d'une scène à l'autre sans
 relancer : les robots en direct (ici **Isaac Sim**, le nom donné par `"label"`
-dans `robots.json`), **IRL**, **Démo 1** et **Démo 2**.
+dans `robots.json`), **IRL**, **Démo 1**, **Démo 2** et **Démo 3**.
+
+**Démo 3** : à gauche la zone alliée, que l'équipe connaît (sa carte est là dès le
+départ, en vert) ; à droite, au-delà de la ligne de front, la zone non identifiée.
+Le terrain encore à identifier est coloré selon son importance, de l'ambre au
+rouge : plus c'est rouge, plus tôt un robot y va. Quatre points clés y sont
+cerclés — les deux portes du mur, le carrefour, le dépôt — et listés à droite avec
+leur avancement ; ils passent au vert une fois identifiés. Détail :
+[exploration/README.md](exploration/README.md), « Secteurs ».
 
 **IRL** montre les robots physiques de `robots.irl.json`, reçus par Zenoh : le
 LiDAR en direct et la carte. Ils ne bougent que sur ordre — **Explorer**, ou un
@@ -76,7 +91,8 @@ Chaque dossier a son propre README, qui explique sa partie en détail.
 À la racine : `robots.json` (les robots en direct), `robots.irl.json` (les robots
 physiques), `robots.fusion.json` (la carte commune du Patrol et du Scout), `robots.duo.json`
 (les mêmes, commandés d'une seule page), `robots.demo.json` (démo 1, le quartier), `robots.demo.car.json` (la démo 1
-avec des robots voiture), `robots.camp.json` (démo 2, le bivouac), `robots.patrol.json`
+avec des robots voiture), `robots.camp.json` (démo 2, le bivouac), `robots.front.json`
+(démo 3, zone alliée et zone non identifiée), `robots.patrol.json`
 (le Patrol), `robots.patrol.duo.json` (le Patrol, plus la carte du Scout reçue du PC qui le
 conduit ; `"extends"` : la scène d'un autre fichier, les clés de celui-ci par-dessus), `bodies.json` (les gabarits des modèles de robots, ci-dessous), `run_local.sh`
 et `start.sh` (lancement), `project.py` (chemins du projet et dépendances de `vendor/`).
@@ -186,7 +202,7 @@ scènes de simulation ne changent pas.
 
 - **Optimus** (en haut à gauche) : affiche ou masque la liste des robots. Chaque
   carte montre le scan en direct du robot et sa tâche ; un clic la suit.
-- En bas, choisissez la scène **Isaac Sim**, **IRL**, **Démo 1** ou **Démo 2**.
+- En bas, choisissez la scène **Isaac Sim**, **IRL**, **Démo 1**, **Démo 2** ou **Démo 3**.
 - La rangée juste au-dessus regroupe **Explorer / Arrêter**, **Vocal** et les modes d’affichage de la carte.
 - En haut, la légende suit l’affichage choisi. Les boutons à sa droite permettent de recentrer la carte, de l’exporter en PLY et de la réinitialiser.
 - **Mini-carte** (en haut à droite) : tout le terrain vu de dessus ; un clic y

@@ -18,6 +18,7 @@ let scene = null, switching = false; // what the server shows: the 'live' robots
 let sceneList = [];                 // the scenes the server offers: [{id, label, title}]
 let mission = null;                 // exploration: tasks, zones, state (from /api/state)
 let watch = null;                   // surveillance of a post: perimeter and contacts, when the scene has one
+let heat = null, heatLoading = false; // importance of the ground still to identify, when the scene has sectors
 let missionRows = null, missionMesh = null, missionVersion = 0, missionLoading = false;
 let missionFor = null;              // the robot whose body the exploration map is drawn for
 let minimap = null;                 // the raster shown top right, with its screen-to-world mapping
@@ -58,9 +59,16 @@ function framing() {
     if (data[i + k] < low[k]) low[k] = data[i + k];
     if (data[i + k] > high[k]) high[k] = data[i + k];
   }
+  const corners = sectorCorners();
+  for (const point of corners) for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], point[k]); high[k] = Math.max(high[k], point[k]); }
   if (!Number.isFinite(low[0])) return null;
   const middle = low.map((v, k) => (v + high[k]) / 2), axes = basis();
   let extentX = 4, extentY = 4;
+  for (const point of corners) {
+    const x = point[0] - middle[0], y = point[1] - middle[1], z = point[2] - middle[2];
+    extentX = Math.max(extentX, Math.abs(x * axes.right[0] + y * axes.right[1] + z * axes.right[2]));
+    extentY = Math.max(extentY, Math.abs(x * axes.up[0] + y * axes.up[1] + z * axes.up[2]));
+  }
   for (const data of sets) for (let i = 0; i < data.length; i += 40) {
     const x = data[i] - middle[0], y = data[i + 1] - middle[1], z = data[i + 2] - middle[2];
     extentX = Math.max(extentX, Math.abs(x * axes.right[0] + y * axes.right[1] + z * axes.right[2]));
@@ -508,6 +516,189 @@ function roster() {
   }));
 }
 
+// --- Sectors: what is known, what is to identify, what matters most ---------
+// The scene says which ground the team knows and which is still to identify, and how
+// much each part of it matters (server: exploration/sectors.py). The same numbers the
+// robots decide on are drawn here: the hotter the ground, the sooner a robot goes there.
+const sectorsOf = () => mission?.sectors || null;
+const ALLY = '#3ddc97';
+const LEVELS = [[3, 'critique'], [2, 'haute'], [0, 'normale']];
+const levelName = priority => LEVELS.find(([least]) => priority >= least)[1];
+// From amber for what matters little to the red of the page for what matters most.
+function heatColor(t) {
+  const stops = [[0, [214, 150, 70, 0]], [.34, [224, 150, 62, .2]], [.67, [250, 116, 66, .4]], [1, [255, 77, 94, .62]]];
+  for (let k = 1; k < stops.length; k++) if (t <= stops[k][0]) {
+    const [t0, a] = stops[k - 1], [t1, b] = stops[k], f = (t - t0) / (t1 - t0);
+    return a.map((v, i) => v + (b[i] - v) * f);
+  }
+  return stops[stops.length - 1][1];
+}
+const heatInk = (priority, alpha = 1) => {
+  const [r, g, b] = heatColor(Math.min(1, priority / (sectorsOf()?.most || 3)));
+  return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${alpha})`;
+};
+function outline(area, level) {
+  if (area.rect) {
+    const [x0, y0, x1, y1] = area.rect;
+    return [[x0, y0, level], [x1, y0, level], [x1, y1, level], [x0, y1, level]];
+  }
+  const [x, y, radius] = area.circle, points = [];
+  for (let k = 0; k < 48; k++) points.push([x + radius * Math.cos(k * Math.PI / 24), y + radius * Math.sin(k * Math.PI / 24), level]);
+  return points;
+}
+const areaCentre = area => area.rect ? [(area.rect[0] + area.rect[2]) / 2, (area.rect[1] + area.rect[3]) / 2] : area.circle.slice(0, 2);
+function sectorCorners() {
+  const sectors = sectorsOf();
+  if (!sectors) return [];
+  const [x0, y0] = sectors.origin, [rows, columns] = sectors.shape, x1 = x0 + columns * sectors.cell, y1 = y0 + rows * sectors.cell;
+  return [[x0, y0, sectors.level], [x1, y0, sectors.level], [x1, y1, sectors.level], [x0, y1, sectors.level]];
+}
+async function loadImportance() {
+  const sectors = sectorsOf();
+  if (!sectors) { heat = null; return; }
+  if (heatLoading || heat?.version === sectors.version) return;
+  heatLoading = true;
+  try {
+    const response = await fetch('/api/explore/importance', {signal: AbortSignal.timeout(6000)});
+    const version = Number(response.headers.get('X-Version')), bytes = new Uint8Array(await response.arrayBuffer());
+    const [rows, columns] = sectors.shape;
+    if (response.ok && bytes.length === rows * columns) {
+      const raster = document.createElement('canvas'); raster.width = columns; raster.height = rows;
+      const image = raster.getContext('2d').createImageData(columns, rows), px = image.data;
+      for (let i = 0; i < bytes.length; i++) {
+        if (!bytes[i]) continue;
+        const [r, g, b, a] = heatColor(bytes[i] / 255);
+        px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a * 255;
+      }
+      raster.getContext('2d').putImageData(image, 0, 0);
+      heat = {version, canvas: raster, origin: sectors.origin, cell: sectors.cell, rows, columns};
+      requestDraw();
+    }
+  } catch (error) { console.error(error); } finally { heatLoading = false; }
+}
+// The ground is flat enough, and the view has no perspective: a raster of the ground
+// is one image under a linear map.
+function drawHeat(level) {
+  if (!heat) return;
+  const [x0, y0] = heat.origin, o = project([x0, y0, level]), px = project([x0 + heat.cell, y0, level]), py = project([x0, y0 + heat.cell, level]);
+  ctx.save();
+  ctx.transform(px[0] - o[0], px[1] - o[1], py[0] - o[0], py[1] - o[1], o[0], o[1]);
+  ctx.imageSmoothingEnabled = true; ctx.drawImage(heat.canvas, 0, 0);
+  ctx.restore();
+}
+function areaLabel(area) {
+  if (area.kind === 'known') return `${area.name} · connue`;
+  const share = `${Math.round(area.identified * 100)} %`;
+  if (area.kind === 'unknown') return `${area.name} · ${share} identifiés`;
+  return area.done ? `✓ ${area.name} · identifié` : `${area.name} · ${levelName(area.priority)} · ${share}`;
+}
+function sectorLayer(now) {
+  const sectors = sectorsOf();
+  if (!sectors) return;
+  const level = sectors.level;
+  const trace = points => { ctx.beginPath(); points.forEach((point, i) => { const p = project(point); i ? ctx.lineTo(...p) : ctx.moveTo(...p); }); };
+  ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  drawHeat(level);
+  // The areas: the known one in the green of our own, the one to identify in red.
+  for (const area of sectors.areas) {
+    const points = outline(area, level);
+    if (area.kind === 'known') {
+      trace(points); ctx.closePath();
+      ctx.globalAlpha = .07; ctx.fillStyle = ALLY; ctx.fill();
+      ctx.globalAlpha = .4; ctx.strokeStyle = ALLY; ctx.lineWidth = 1.2; ctx.setLineDash([]); ctx.stroke();
+    } else if (area.kind === 'unknown') {
+      trace(points); ctx.closePath();
+      ctx.globalAlpha = .4; ctx.strokeStyle = ACCENT; ctx.lineWidth = 1.2; ctx.setLineDash([3, 6]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  // The line between the two.
+  if (sectors.front?.length > 1) {
+    const line = sectors.front.map(([x, y]) => [x, y, level]);
+    ctx.strokeStyle = '#e8eaed';
+    ctx.globalAlpha = .12; ctx.lineWidth = 9; trace(line); ctx.stroke();
+    ctx.globalAlpha = .9; ctx.lineWidth = 2; ctx.setLineDash([10, 7]); ctx.lineDashOffset = -now / 60; trace(line); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  // The key areas: a ring that beats while nobody has looked, quiet and green once identified.
+  for (const area of sectors.areas) {
+    if (area.kind !== 'key') continue;
+    const points = outline(area, level), color = area.done ? ALLY : heatInk(area.priority);
+    trace(points); ctx.closePath();
+    if (!area.done) {
+      const beat = .5 + .5 * Math.sin(now / 320 + area.priority);
+      ctx.globalAlpha = .1 + .08 * beat; ctx.fillStyle = color; ctx.fill();
+      ctx.globalAlpha = .28 * beat; ctx.strokeStyle = color; ctx.lineWidth = 7; ctx.stroke();
+    }
+    ctx.globalAlpha = area.done ? .55 : .95; ctx.strokeStyle = color; ctx.lineWidth = area.done ? 1.2 : 1.8;
+    ctx.setLineDash(area.done ? [] : [6, 5]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+// The names go over everything else: drawn last.
+function sectorLabels() {
+  const sectors = sectorsOf();
+  if (!sectors) return;
+  const level = sectors.level;
+  ctx.save();
+  for (const area of sectors.areas) {
+    const points = outline(area, level).map(point => project(point));
+    if (area.kind === 'key') {
+      const top = Math.min(...points.map(p => p[1])), middle = points.reduce((sum, p) => sum + p[0], 0) / points.length;
+      tag(areaLabel(area), middle, top - 24, area.done ? ALLY : heatInk(area.priority), '#08090b');
+      continue;
+    }
+    // The two halves of the ground: their name in small capitals, over the middle of
+    // their highest edge on the screen (their corners belong to the line between them).
+    const edges = points.map((p, i) => { const q = points[(i + 1) % points.length]; return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]; });
+    const [middle, top] = edges.reduce((best, edge) => edge[1] < best[1] ? edge : best);
+    const color = area.kind === 'known' ? ALLY : ACCENT, text = areaLabel(area).toUpperCase();
+    ctx.font = '600 11px Inter, system-ui, sans-serif'; ctx.letterSpacing = '1.2px';
+    const tw = ctx.measureText(text).width;
+    ctx.globalAlpha = .9; ctx.fillStyle = 'rgba(8,9,11,.6)';
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(middle - tw / 2 - 9, top - 30, tw + 18, 20, 10) : ctx.rect(middle - tw / 2 - 9, top - 30, tw + 18, 20); ctx.fill();
+    ctx.fillStyle = color; ctx.fillText(text, middle - tw / 2, top - 16);
+    ctx.letterSpacing = '0px';
+  }
+  if (sectors.front?.length > 1) {
+    // At its lower end on the screen: the upper one is where the names of the two halves meet.
+    const [x, y] = sectors.front.reduce((best, point) => project([...point, level])[1] > project([...best, level])[1] ? point : best);
+    const p = project([x, y, level]);
+    tag('Ligne de front', p[0], p[1] + 10, '#e8eaed', '#08090b');
+  }
+  ctx.restore();
+}
+// The list under the minimap: the key areas, what matters most first, and who is on the way.
+function priorities() {
+  const panel = $('sectors'), sectors = sectorsOf();
+  panel.hidden = !sectors || Boolean(watch);
+  $('legend-importance').hidden = !sectors;
+  if (!sectors) { panel.dataset.key = ''; return; }
+  const heading = area => robots.filter(r => taskOf(r)?.toward === area.name);
+  const keys = sectors.areas.filter(area => area.kind === 'key')
+    .sort((a, b) => a.done - b.done || b.priority - a.priority);
+  const key = sectors.identified + keys.map(a => `${a.id}${a.done}${Math.round(a.identified * 100)}${heading(a).map(r => r.id).join()}`).join('|');
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  const head = document.createElement('div'); head.className = 'head';
+  const title = document.createElement('span'); title.textContent = 'À identifier';
+  const sum = document.createElement('span'); sum.textContent = `${Math.round(sectors.identified * 100)} % du terrain`;
+  head.append(title, sum);
+  const whole = document.createElement('div'); whole.className = 'bar'; whole.style.setProperty('--share', sectors.identified);
+  panel.replaceChildren(head, whole, ...keys.map(area => {
+    const row = document.createElement('button'); row.className = 'sector'; row.classList.toggle('done', area.done);
+    row.style.setProperty('--heat', heatInk(area.priority)); row.style.setProperty('--share', area.identified);
+    const name = document.createElement('b'); name.textContent = area.name;
+    const detail = document.createElement('span');
+    detail.textContent = area.done ? 'identifié' : `${levelName(area.priority)} · ${Math.round(area.identified * 100)} %`;
+    const who = document.createElement('em');
+    for (const robot of area.done ? [] : heading(area)) { const dot = document.createElement('u'); dot.style.background = robot.color; dot.title = robot.name; who.append(dot); }
+    row.append(document.createElement('i'), name, who, detail);
+    row.title = `${area.why || area.name} — priorité ${area.priority.toLocaleString('fr-FR')}. Cliquer pour y centrer la vue.`;
+    row.onclick = () => { const [x, y] = areaCentre(area); focus = null; follow = false; center = [x, y, sectors.level]; zoom = Math.max(zoom, 12); refresh(); };
+    return row;
+  }));
+}
+
 // --- Exploration: what each robot is doing --------------------------------
 const taskOf = robot => mission?.robots?.[robot.id];
 // A tracked object that is in fact another robot of the fleet.
@@ -520,8 +711,10 @@ function tasks(now) {
   // Zones still to explore: taken ones in their robot's colour, the others faint.
   for (const zone of mission.zones || []) {
     const owner = zone.robot && byId.get(zone.robot);
-    ctx.fillStyle = owner ? owner.color : '#dfe7ee'; ctx.globalAlpha = owner ? .95 : .28;
-    const size = owner ? 3 : 2;
+    const matters = !owner && zone.priority > 0;
+    ctx.fillStyle = owner ? owner.color : matters ? heatInk(zone.priority) : '#dfe7ee';
+    ctx.globalAlpha = owner ? .95 : matters ? .85 : .28;
+    const size = owner ? 3 : matters ? 2 + zone.priority / (mission.sectors?.most || 3) : 2;
     for (const point of zone.points) { const p = project(point); ctx.fillRect(p[0] - size / 2, p[1] - size / 2, size, size); }
   }
   for (const spot of mission.given_up || []) {
@@ -691,10 +884,15 @@ function explored() {
 // --- Minimap: the whole ground from above, top right, without a frame -----
 // Raster of one cell per pixel: the exploration map during a mission or in its
 // view, the hillshaded elevation otherwise.
-function bounds(tables) {
+function bounds(tables, cell = .25) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const rows of tables) for (let i = 0; i < rows.length; i += 4) {
     x0 = Math.min(x0, rows[i]); x1 = Math.max(x1, rows[i]); y0 = Math.min(y0, rows[i + 1]); y1 = Math.max(y1, rows[i + 1]);
+  }
+  // With sectors, the whole ground of the mission, seen or not.
+  for (const [x, y] of sectorCorners()) {
+    x0 = Math.min(x0, Math.floor(x / cell)); x1 = Math.max(x1, Math.ceil(x / cell) - 1);
+    y0 = Math.min(y0, Math.floor(y / cell)); y1 = Math.max(y1, Math.ceil(y / cell) - 1);
   }
   const step = Math.max(1, Math.ceil(Math.max(x1 - x0 + 1, y1 - y0 + 1) / 1200));
   return {x0, y0, x1, y1, step, w: Math.floor((x1 - x0) / step) + 1, h: Math.floor((y1 - y0) / step) + 1};
@@ -702,7 +900,7 @@ function bounds(tables) {
 function missionRaster() {
   if (!missionRows?.length) return null;
   if (rasters.mission?.rows === missionRows) return rasters.mission;
-  const rows = missionRows, {x0, y0, y1, step, w, h} = bounds([rows]);
+  const rows = missionRows, {x0, y0, y1, step, w, h} = bounds([rows], mission?.cell || .25);
   const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
   const image = canvas.getContext('2d').createImageData(w, h), px = image.data;
   for (let i = 0; i < rows.length; i += 4) {
@@ -769,9 +967,29 @@ function drawMinimap(visible) {
   c.setTransform(ratio, 0, 0, ratio, 0, 0); c.clearRect(0, 0, W, H);
   // Anchored to the top right corner, so that the map hangs from the edge of the page.
   const scale = Math.min((W - 8) / map.w, (H - 8) / map.h), ox = W - 4 - map.w * scale, oy = 4;
-  c.imageSmoothingEnabled = scale < 2; c.globalAlpha = .92; c.drawImage(map.canvas, ox, oy, map.w * scale, map.h * scale);
   const metres = map.cell * map.step;
   const toMap = (x, y) => [ox + (x / metres - map.x0 / map.step) * scale, oy + (map.y1 / map.step + 1 - y / metres) * scale];
+  const sectors = map === rasters.mission ? sectorsOf() : null;
+  if (sectors && heat) {
+    // What is still to identify, under the map: the rows of the raster go north.
+    const [hx, hy] = heat.origin, a = toMap(hx, hy), b = toMap(hx + heat.columns * heat.cell, hy + heat.rows * heat.cell);
+    c.save(); c.imageSmoothingEnabled = true; c.translate(a[0], a[1]); c.scale(1, -1);
+    c.drawImage(heat.canvas, 0, 0, b[0] - a[0], a[1] - b[1]); c.restore();
+  }
+  c.imageSmoothingEnabled = scale < 2; c.globalAlpha = .92; c.drawImage(map.canvas, ox, oy, map.w * scale, map.h * scale);
+  if (sectors) {
+    c.lineJoin = 'round';
+    for (const area of sectors.areas) {
+      if (area.kind === 'unknown') continue;
+      c.beginPath(); outline(area, 0).forEach((point, i) => i ? c.lineTo(...toMap(point[0], point[1])) : c.moveTo(...toMap(point[0], point[1]))); c.closePath();
+      c.strokeStyle = area.kind === 'known' || area.done ? ALLY : heatInk(area.priority);
+      c.globalAlpha = area.kind === 'known' ? .45 : .95; c.lineWidth = area.kind === 'known' ? 1 : 1.3; c.stroke();
+    }
+    if (sectors.front?.length > 1) {
+      c.strokeStyle = '#e8eaed'; c.globalAlpha = .9; c.lineWidth = 1.3; c.setLineDash([4, 3]); c.beginPath();
+      sectors.front.forEach(([x, y], i) => i ? c.lineTo(...toMap(x, y)) : c.moveTo(...toMap(x, y))); c.stroke(); c.setLineDash([]);
+    }
+  }
   map.toWorld = (u, v) => [((u - ox) / scale + map.x0 / map.step) * metres, (map.y1 / map.step + 1 - (v - oy) / scale) * metres];
   c.lineJoin = 'round'; c.lineCap = 'round';
   const dot = (p, color, alpha = 1) => {
@@ -825,6 +1043,7 @@ function draw() {
   const now = performance.now();
   if (mode === 'heatmap') drawHeat(visible);
   else {
+    sectorLayer(now);
     for (const robot of visible) path(robot);
     perimeter(now);
     tasks(now);
@@ -832,6 +1051,7 @@ function draw() {
     if (watch) contacts(now); else for (const robot of visible) objects(robot, now);
   }
   for (const robot of visible) marker(robot, visible.length > 1);
+  if (mode !== 'passages') sectorLabels();
   explored();
   drawMinimap(visible);
   let points = 0;
@@ -855,7 +1075,7 @@ function draw() {
     $('scale-low').textContent = `${format(view.low)} m`; $('scale-high').textContent = `${format(view.high)} m`;
   }
   // Keep the pulse of moving objects alive between two polls.
-  if (easing || watch?.contacts.length || visible.some(r => fresh(r) && movers(r).length)
+  if (easing || watch?.contacts.length || sectorsOf()?.areas.some(a => a.kind === 'key' && !a.done) || visible.some(r => fresh(r) && movers(r).length)
       || robots.some(r => taskOf(r)?.path?.length)) requestDraw();
 }
 
@@ -1188,7 +1408,7 @@ function refresh() {
   semanticButton.setAttribute('aria-pressed', String(mode === 'semantic'));
   $('semantic-panel').hidden = mode !== 'semantic';
   document.querySelector('[data-mode=rgb]').hidden = !robots.some(r => r.camera?.supported);
-  cards(); roster(); requestDraw();
+  cards(); roster(); priorities(); requestDraw();
 }
 
 // --- Data -----------------------------------------------------------------
@@ -1260,7 +1480,7 @@ function forget() {
   heat = heatRequest = null; nextHeatPoll = 0;
   store.clear(); muted.clear(); robots = []; focus = null; selected = null;
   $('robots').replaceChildren();
-  mission = null; missionRows = null; missionMesh = null; missionVersion = 0; watch = null;
+  mission = null; missionRows = null; missionMesh = null; missionVersion = 0; watch = null; heat = null;
   rasters.mission = rasters.elevation = null; minimap = null;
   framed = false; follow = true; aim = null;
   renderer?.forget();
@@ -1276,7 +1496,7 @@ async function poll() {
     assistantOn = state.viewer?.assistant !== false;
     sceneList = state.scenes || [];
     if (scene !== null && state.scene !== scene) forget();     // other robots, another world: start clean
-    if (state.scene !== scene) { scene = state.scene; mode = scene === 'demo' ? 'explore' : 'classes'; }
+    if (state.scene !== scene) { scene = state.scene; mode = scene === 'demo' || state.exploration?.sectors ? 'explore' : 'classes'; }
     watch = state.watch || null;
     robots = state.robots.map(status => {
       let robot = store.get(status.id);
@@ -1294,7 +1514,7 @@ async function poll() {
     connected = true;
     if (mode === 'heatmap') loadHeat();
     for (const robot of robots) loadMap(robot);
-    loadMission();
+    loadMission(); loadImportance();
     await Promise.all(robots.filter(r => r.version !== r.scanVersion).map(r => loadCloud(r, 'scan')));
   } catch (error) {
     connected = false;

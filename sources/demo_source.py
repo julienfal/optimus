@@ -1,12 +1,17 @@
 """Synthetic robot, to try the viewer without a LiDAR: `"source": "demo"` in robots.json.
 
 A 32-beam sensor in a synthetic world (synthetic_lidar.py). Nothing is published:
-scans go straight to the robot's worker. Three worlds, chosen by `"scene"` on the
+scans go straight to the robot's worker. Four worlds, chosen by `"scene"` on the
 robots: "campus" (default), a 90 × 60 m district with six buildings, streets, a
 roundabout, a ring road, four pedestrians and two cars; "camp", a tent in an
 open forest of trees, rocks and fallen trunks, with two people of the camp and
-three strangers walking around it; "yard", the small closed yard of the first
-demo, kept for the tests.
+three strangers walking around it; "front", a base the team knows on the west and,
+east of it, ground nobody has identified: open land, a wall with two gates, a few
+streets and a walled depot; "yard", the small closed yard of the first demo, kept
+for the tests.
+
+A demo world knows its own ground: `survey` gives the map of an area as if the team
+had already been there (the known areas of exploration/sectors.py).
 
 The demo robots of a scene share one `World`: the pedestrians and the cars go
 round closed circuits without ever jumping, stop when a robot stands in their
@@ -141,7 +146,52 @@ def camp():
     return forest
 
 
-SCENES = dict(campus=campus, camp=camp, yard=yard)
+def front():
+    """112 × 60 m, closed by a wall. West of x = -8 the base of the team: two buildings,
+    a store, parked vehicles, a sentry. East of it nobody has been: 26 m of open
+    ground with rocks, wrecks and low walls, then a wall from north to south that
+    only two gates of 6 m let through (y = 16 and y = -17), and behind it two streets
+    that cross at (40, 0), three blocks, and a walled depot whose yard opens to the
+    south (49 to 54, 8). Two strangers on foot and a vehicle move behind the wall."""
+    terrain = lambda x, y: 0.5*np.sin(np.asarray(x)/16.0)*np.cos(np.asarray(y)/13.0)+0.3*np.sin((np.asarray(x)+np.asarray(y))/23.0)
+    land = L.Scene(terrain, seed=7, grass=0.12, grass_share=0.2, slope=0.1, cull=True)
+    land.box(6, 30, 112.5, 0.5, 3.5).box(6, -30, 112.5, 0.5, 3.5)        # outer wall
+    land.box(-50, 0, 0.5, 60, 3.5).box(62, 0, 0.5, 60, 3.5)
+    # The base.
+    land.box(-36, 16, 14, 10, 5).box(-34, -16, 16, 10, 6).box(-16, 22, 8, 6, 4)
+    land.box(-22, 10, 4.2, 1.8, 1.5).box(-24, -8.5, 4.2, 1.8, 1.5).box(-40, -3, 1.8, 4.2, 1.5)
+    for x, y in ((-44, 1), (-12, -22), (-42, 26.5), (-45, -26), (-11, 12)):
+        land.tree(x, y)
+    land.pole(-20, 14).pole(-20, -13)
+    # Open ground between the base and the wall.
+    for x, y, radius, height in ((-2, 12, 1.0, 1.1), (4, -9, 0.8, 0.9), (9, 3, 1.2, 1.3), (1, -20, 0.9, 1.0),
+                                 (12, 23, 1.0, 1.2), (13, -7, 0.7, 0.8), (-3, -3, 0.6, 0.7)):
+        land.cylinders.append((x, y, radius, height))                   # rocks
+    land.box(5, 17, 4.2, 1.9, 1.5).box(10, -15, 1.9, 4.2, 1.5)           # wrecks
+    land.box(2, 4, 0.5, 7, 1.4).box(8, -23, 7, 0.5, 1.4).box(-1, 25, 6, 0.5, 1.4)   # low walls
+    for x, y in ((6, 9), (-4, -12), (14, 11), (3, -27), (15, -25), (-5, 20)):
+        land.tree(x, y)
+    # The wall and its two gates.
+    land.box(19, -25, 1.0, 10, 3).box(19, -0.5, 1.0, 27, 3).box(19, 24.5, 1.0, 11, 3)
+    # Behind it: three blocks along two streets, and the depot.
+    land.box(31.5, 11, 9, 12, 6).box(31.5, -12, 9, 14, 5).box(50, -13, 12, 14, 7)
+    land.box(51, 24, 14, 0.5, 2.5).box(44, 16, 0.5, 16, 2.5).box(58, 16, 0.5, 16, 2.5)     # depot: north, west, east
+    land.box(46.5, 8, 5, 0.5, 2.5).box(56, 8, 4, 0.5, 2.5)                                 # south, with its gate
+    land.box(52.5, 20, 7, 5, 4).box(46, 21.5, 1.5, 1.5, 1.2)                               # shed and crates in the yard
+    for x, y in ((24, 27), (24, -27), (59.5, 2), (40, 26), (40, -26), (59.5, -25)):
+        land.tree(x, y)
+    land.pole(36.3, 4.6).pole(43.7, 5).pole(26, 2.5)
+    # Who moves: a sentry of the base, and behind the wall two people on foot and a vehicle.
+    land.patrol([(-45.5, 8), (-27, 8), (-27, 24), (-45.5, 24)], 1.2, 0.5, 0.5, 1.75, role='ami', name='Sentinelle')
+    land.patrol([(42.3, -4.7), (57.8, -4.7), (57.8, -21.7), (42.3, -21.7)], 1.2, 0.5, 0.5, 1.8, role='ennemi')
+    land.patrol([(46, 10.5), (56.5, 10.5), (56.5, 15), (46, 15)], 1.0, 0.5, 0.5, 1.75, role='ennemi')
+    land.patrol([(23.3, -1.6), (39.6, -1.6), (39.6, -23), (23.3, -23)], 3.0, 4.2, 1.8, 1.5, role='ennemi')
+    for patrol, offset in zip(land.patrols, (0.0, 12.0, 6.0, 30.0)):
+        patrol.s = offset
+    return land
+
+
+SCENES = dict(campus=campus, camp=camp, yard=yard, front=front)
 
 
 def scene(name='campus'):
@@ -179,6 +229,42 @@ class World:
     def badges(self):
         """Beacons carried by the people of the camp: [(name, x, y)]."""
         return [(name, x, y) for name, role, x, y in self.people() if role == 'ami']
+
+    def survey(self, areas, cell):
+        """The map of these areas as the team that has been there holds it: one row per
+        cell of `cell` metres, as a robot's elevation columns (x index, y index, ground,
+        weight, evidence that something stays there, its top, when it was looked at —
+        long ago: whatever a robot sees now stands against it —, and nothing standing
+        there at this moment). areas: [{'rect': [x0, y0, x1, y1]} or {'circle': [x, y, r]}].
+        Only what does not move is on it: walls, trunks, parked vehicles."""
+        rows = []
+        for area in areas:
+            if 'rect' in area:
+                x0, y0, x1, y1 = area['rect']
+            else:
+                cx, cy, radius = area['circle']
+                x0, y0, x1, y1 = cx-radius, cy-radius, cx+radius, cy+radius
+            ix = np.arange(int(math.floor(x0/cell)), int(math.ceil(x1/cell)))
+            iy = np.arange(int(math.floor(y0/cell)), int(math.ceil(y1/cell)))
+            gx, gy = np.meshgrid(ix, iy)
+            x, y = (gx+0.5)*cell, (gy+0.5)*cell
+            keep = np.ones(x.shape, dtype=bool) if 'rect' in area else np.hypot(x-cx, y-cy) <= radius
+            ground = np.asarray(self.scene.ground_z(x, y), dtype=np.float32)
+            top = np.zeros(x.shape, dtype=np.float32)
+            for bx, by, hx, hy, height in self.scene.boxes:
+                top = np.where((np.abs(x-bx) <= hx+cell/2) & (np.abs(y-by) <= hy+cell/2), np.maximum(top, height), top)
+            for cx_, cy_, radius_, height in self.scene.cylinders:
+                top = np.where(np.hypot(x-cx_, y-cy_) <= radius_+cell/2, np.maximum(top, height), top)
+            standing = top > 0.2
+            table = np.zeros((int(keep.sum()), 9), dtype=np.float32)
+            table[:, 0], table[:, 1], table[:, 2] = gx[keep], gy[keep], ground[keep]
+            table[:, 3] = 8.0
+            table[:, 4] = np.where(standing[keep], 8.0, 0.0)
+            table[:, 5] = ground[keep]+top[keep]
+            table[:, 6] = -1e6
+            table[:, 8] = np.inf
+            rows.append(table)
+        return np.concatenate(rows) if rows else np.zeros((0, 9), dtype=np.float32)
 
     def close(self):
         self.running = False
@@ -323,6 +409,10 @@ class DemoSource:
     def badges(self):
         """Friendly beacons this robot hears, in its own frame: [(name, x, y)]."""
         return self.world.badges()
+
+    def survey(self, areas, cell):
+        """The map the team already has of these areas (World.survey)."""
+        return self.world.survey(areas, cell)
 
     def latest_pose(self):
         t = time.monotonic()-self.started

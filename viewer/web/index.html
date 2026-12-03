@@ -31,6 +31,10 @@
         <span><i style="background:#d89442"></i>Pente</span><span><i style="background:#8ce4f0"></i>Frontière</span>
         <span><i style="background:#6858b2"></i>Passe dessous</span><span><i style="background:#60803e"></i>Franchissable</span>
       </div>
+      <div class="group" id="legend-importance" role="img" aria-label="Importance du terrain encore à identifier, de normale à critique ; en vert, ce qui est connu ou identifié" hidden>
+        <span>Importance</span><i class="ramp" aria-hidden="true"></i><span>critique</span>
+        <span><i style="background:#3ddc97"></i>Connu</span>
+      </div>
       <div class="group" id="legend-rgb" role="status" hidden></div>
       <div class="group" id="legend-heatmap" aria-label="Heat map : où retourner voir. Bleu où le LiDAR vient de regarder, de plus en plus rouge avec le temps, rouge où il n’a jamais regardé ; le pointillé borne ce qu’un regard couvre" hidden>
         <span><i class="field" aria-hidden="true"></i>Portée d’un regard</span>
@@ -62,6 +66,7 @@
 <canvas id="minimap" hidden aria-label="Carte vue de dessus. Cliquer pour y centrer la vue."></canvas>
 
 <aside id="contacts" aria-label="Contacts autour du poste" hidden></aside>
+<aside id="sectors" aria-label="Zones à identifier, par ordre d’importance" hidden></aside>
 <p id="alert" role="alert" hidden></p>
 
 <aside id="semantic-panel" aria-label="Masques sémantiques des caméras" hidden>
