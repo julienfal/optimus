@@ -270,8 +270,13 @@ class RemoteWorker(RobotWorker):
         (`"command": true`), or when that Optimus refuses or does not answer."""
         if not self.can_order:
             return False
+        payload = dict(action=action, robot=self.remote_name, **details)
         try:
-            answer = post(f'{self.address}/api/explore', dict(action=action, robot=self.remote_name, **details))
+            try:
+                answer = post(f'{self.address}/api/explore', payload)
+            except OSError:
+                # Once more: a WiFi that drops one request, and the same order twice does no harm.
+                answer = post(f'{self.address}/api/explore', payload)
         except (OSError, ValueError) as error:
             self.note(f'ordre « {action} » non transmis : {error}')
             return False

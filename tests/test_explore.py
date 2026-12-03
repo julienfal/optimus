@@ -282,6 +282,7 @@ class OrderTests(unittest.TestCase):
         self.task = explore.Task(self.robot, self.config)
         fleet = self.fleet = explore.Explorer.__new__(explore.Explorer)
         fleet.proxies, fleet.ordered, fleet.placed = {}, set(), {}    # no robot driven elsewhere
+        fleet.doubted = {}                                   # no map received from another Optimus
         fleet.config, fleet.tasks, fleet.grid, fleet.active = self.config, {'a': self.task}, self.grid, False
         fleet.lock, fleet.wake = threading.Lock(), threading.Event()
 

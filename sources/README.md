@@ -109,6 +109,16 @@ commune demande donc trois choses.
    centimètre et à la fraction de degré, s'il y a assez d'obstacles communs (120 cases, la
    moitié qui concordent). La carte d'un robot `remote` n'est jamais déplacée ici : elle
    est la référence, et le repère commun est celui de ce robot.
+4. **Mettre les sols l'un sur l'autre.** Le repère d'odométrie d'un robot n'est pas
+   forcément de niveau : mesuré le 3 déc. 2026, le sol du Scout était penché de 2,6° dans
+   le repère du Patrol, soit 0,3 à 0,45 m d'écart à dix mètres, et la carte commune se
+   couvrait de pentes. La même comparaison ajuste donc un plan sur l'écart entre les deux
+   sols, là où les deux robots ont vu du sol nu (200 cases au moins, étalées sur plus d'un
+   mètre dans chaque direction ; les cases loin du plan sont écartées), et redresse la
+   carte du robot local dès qu'une case sur dix est à plus de 5 cm — qu'il y ait ou non
+   des obstacles communs. Sur une bande trop étroite pour dire une pente, seule la hauteur
+   est reprise (au-delà de 10 cm). La comparaison a lieu juste après le placement
+   `beside`, et un écart vu une fois est revu 3 s plus tard au lieu de 20.
 
 Les colonnes fusionnées gardent, case par case, l'avis du robot qui a regardé en dernier.
 L'instant de chaque regard est compté depuis le lancement du programme (une date en
@@ -188,6 +198,13 @@ Optimus prend en retour la carte de l'autre robot, par le même `GET /api/shared
   aussi : leur carrosserie est retirée de la carte, et sans cela un trajet pouvait les
   traverser. Leur pose a jusqu'à 2 ou 3 s de retard : le contrôle sur le scan en direct
   reste ce qui arrête un robot devant l'autre.
+- **Une carte reçue qui ne tient pas debout est écartée.** L'Optimus du robot ne recale
+  pas la carte reçue (`"recheck": false`), mais il compare son sol au sien à chaque
+  période : si une case de sol sur dix est à plus de 10 cm, cette carte sort de la carte
+  commune (« carte écartée : son sol est à 34 cm de celui de Patrol (penché de 2.6°) »)
+  jusqu'à ce que les sols concordent de nouveau. Le robot lui-même reste un obstacle là
+  où il se tient. Sans cela, la carte penchée d'un robot remplissait de pentes celle de
+  l'autre, qui ne trouvait plus de passage.
 - **Si le PC s'arrête**, l'Optimus du robot garde la dernière copie de la carte reçue (elle
   vieillit) et la dernière position de l'autre robot, et travaille comme seul. `map_poll_s`
   à 0 : le nuage de la carte du Scout, qui ne sert qu'à la page, n'est pas demandé.
@@ -198,8 +215,24 @@ Optimus prend en retour la carte de l'autre robot, par le même `GET /api/shared
 En simulation (deux Optimus sur un PC qui prennent chacun la carte de l'autre, 3 déc.
 2026) : les deux annoncent la même surface explorée (745 et 745 m² au départ, 1 405 et
 1 435 après 30 s d'exploration), et sur dix relevés les objectifs des deux robots sont
-à 3,3 – 37 m l'un de l'autre, jamais dans la même zone. Pas encore essayé sur les robots
-réels ; l'Orin du Patrol joint le PC sur ce port (0,18 s par requête à vide).
+à 3,3 – 37 m l'un de l'autre, jamais dans la même zone.
+
+Premier essai sur les deux robots réels (3 déc. 2026, lecture seule de ma part) : les deux
+Optimus ont bien la même carte (16 923 et 16 933 cases), mais aucun robot ne bouge
+(« Plus rien à explorer ici »). Trois causes, mesurées sur les cartes de ce moment :
+- les robots étaient garés au milieu de personnes et d'objets : sur un scan du Patrol,
+  quelque chose à moins de 1,5 m du LiDAR dans 10 directions sur 18, tout son flanc gauche
+  à 0,7 m ; le Scout n'atteignait que 8 m² de sa carte, le Patrol rien. Le message était
+  trompeur : « Plus rien à explorer ici » au lieu de « Aucun passage — attend que la voie
+  se dégage », qui n'était donné que si une zone restait atteignable par un autre robot ;
+- le sol du Scout penché de 2,6° (point 4 ci-dessus) : sur les 1 314 cases de sol nu
+  communes, une sur dix à plus de 0,34 m. La comparaison, rejouée hors ligne sur ces deux
+  cartes, trouve la pente et laisse 1 cm d'écart médian ; la carte commune reconstruite
+  passe de 774 à 581 cases en pente vue du PC, de 596 à 466 vue de l'Orin ;
+- un ordre « explore » non transmis une fois (le WiFi : 25 requêtes sur 25 réussies
+  ensuite, 87 ms) : un ordre est maintenant tenté deux fois.
+Les réglages de sol du Scout (ceux du Patrol pour un sol construit, `ground_*`) ne sont
+pas faits : à mesurer sur ses scans une fois sa carte de niveau.
 
 ## ROS 2 (`ros_source.py`)
 

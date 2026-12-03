@@ -48,6 +48,7 @@ class OrderTests(unittest.TestCase):
         self.task = explore.Task(self.robot, self.config)
         fleet = explore.Explorer.__new__(explore.Explorer)
         fleet.proxies, fleet.ordered, fleet.placed = {}, set(), {}    # no robot driven elsewhere
+        fleet.doubted = {}                                   # no map received from another Optimus
         fleet.config = self.config
         fleet.tasks = {'patrol': self.task}
         fleet.grid = self.grid

@@ -1109,6 +1109,8 @@ def route(grid, search, goal, pose):
 
 
 CLAIM_M = 1.5        # a zone belongs to the robot whose goal lies this close to its cells
+CONFIRM_S = 3.0      # an offset between two maps is looked at again this long after it was first seen
+DOUBT_GAP_M = 0.10   # a map placed by another Optimus is left out when one cell of floor in ten is this far off
 
 
 def claimed(zone, goals, grid):
@@ -1292,6 +1294,7 @@ class Explorer:
         self.epochs = None    # the robots' map generations: a rebuilt map voids the memory
         self.checked_at = 0.0
         self.offsets = {}     # robot id -> offset seen at the last comparison, awaiting confirmation
+        self.doubted = {}     # robot id -> why its map, placed by another Optimus, is left out for now
         self.placed = {}      # robots put where their entry says they stand (`beside`) -> restarts of
         #                       their odometry at that moment (misplaced)
         self.report = []      # last comparison of the maps, for the viewer
@@ -1571,10 +1574,19 @@ class Explorer:
             self.epochs, self.memory, self.given_up, self.offsets = epochs, {}, [], {}
         if self.place_beside(aligned, robots):
             return                # a map has just been placed: plan on the next cycle
-        if now-self.checked_at > config['recheck_s']:
+        # An offset seen once is looked at again a few scans later, not a whole period later.
+        wait_s = min(CONFIRM_S, config['recheck_s']) if self.offsets else config['recheck_s']
+        if now-self.checked_at > wait_s:
             self.checked_at = now
             if self.recheck(aligned, columns, robots, cell):
                 return            # a map has just been moved: plan on the next cycle, with fresh columns
+            doubted = self.doubt(aligned, columns, cell)
+            for robot in set(doubted) ^ set(self.doubted):
+                self.workers[robot].note(doubted.get(robot, 'son sol concorde de nouveau : carte reprise'))
+            self.doubted = doubted
+        for k, worker in enumerate(aligned):
+            if worker.config['id'] in self.doubted:
+                columns[k] = columns[k][:0]       # left out of the common map; the robot itself stays in the way
         bodies = {}
         for task in self.tasks.values():
             bodies[task.body_key] = task.body
@@ -1637,6 +1649,7 @@ class Explorer:
 
         self.mark('views')
         # Only the zones a robot can drive to are tasks; islands seen from afar are not.
+        zones_seen = len(grid.zones)      # before that: a robot none of them is open to is hemmed in
         fields = [entry['dist'] for entry in searches if entry['dist'] is not None]
         if fields:
             grid.zones = [zone for zone in grid.zones
@@ -1668,7 +1681,7 @@ class Explorer:
             patrol = r not in chosen and r in rounds
             if r not in chosen and not patrol:
                 # Zones remain but none can be reached: the robot is hemmed in for now.
-                if grid.zones and int(np.isfinite(entry['dist']).sum())*cell*cell < 30:
+                if zones_seen and int(np.isfinite(entry['dist']).sum())*cell*cell < 30:
                     task.set_plan('enclosed')
                     continue
                 # A map that has only just started has no frontier yet: wait before concluding.
@@ -1977,6 +1990,7 @@ class Explorer:
                                f"{yaw:+.1f}°, {lift:+.2f} m en hauteur")
             self.placed[robot] = getattr(worker, 'odometry_restarts', 0)
             self.memory, placed = {}, True
+            self.checked_at = 0.0         # the maps are compared at once: the tape leaves a few degrees
         return placed
 
     def recheck(self, workers, columns, robots, cell):
@@ -1996,13 +2010,18 @@ class Explorer:
             result = consistency.compare(columns[base], columns[k], robots[k]['pose'][:2], cell)
             entry = dict(robot=worker.config['id'], reference=workers[base].config['id'], state=result['state'],
                          match=round(result['match'], 2), shift_m=round(result['shift_m'], 2),
-                         yaw_deg=round(result['yaw_deg'], 1), lift_m=round(result['lift_m'], 2))
+                         yaw_deg=round(result['yaw_deg'], 1), lift_m=round(result['lift_m'], 2),
+                         tilt_deg=round(result['tilt_deg'], 1))
             if result['state'] == 'offset':
                 previous = self.offsets.get(worker.config['id'])
                 self.offsets[worker.config['id']] = result['move']
-                if previous is not None and np.abs(previous-result['move'])[:3, 3].max() < 0.2:
+                # The same move twice: 0.2 m, and a hundredth in the rotation (half a degree).
+                same = previous is not None and np.abs(previous-result['move'])[:3, 3].max() < 0.2 \
+                    and np.abs(previous-result['move'])[:3, :3].max() < 0.01
+                if same:
                     worker.reanchor(result['move'], f"carte recalée sur {workers[base].config['name']} : "
-                                    f"{result['shift_m']:.2f} m, {result['yaw_deg']:+.1f}°, {result['lift_m']:+.2f} m en hauteur")
+                                    f"{result['shift_m']:.2f} m, {result['yaw_deg']:+.1f}°, {result['lift_m']:+.2f} m en hauteur, "
+                                    f"sol redressé de {result['tilt_deg']:.1f}°")
                     self.offsets.pop(worker.config['id'])
                     self.memory = {}
                     entry['state'], moved = 'moved', True
@@ -2011,6 +2030,27 @@ class Explorer:
             report.append(entry)
         self.report = report
         return moved
+
+    def doubt(self, workers, columns, cell):
+        """The maps another Optimus has placed (`"recheck": false`) whose floor does not lie
+        on the floor mapped here: {robot id: why}. They are left out of the common map
+        until the floors agree again: a map tilted by 2.6 degrees filled the map of the
+        robot driven here with slopes (the Scout's on the Patrol's, 3 Dec 2026)."""
+        local = [k for k, worker in enumerate(workers)
+                 if worker.config.get('recheck', True) and len(columns[k]) > 500]
+        doubted = {}
+        if not local:
+            return doubted
+        base = max(local, key=lambda k: workers[k].integrated)
+        for k, worker in enumerate(workers):
+            if worker.config.get('recheck', True) or len(columns[k]) <= 500:
+                continue
+            floor = consistency.floor_gap(columns[base], columns[k], cell)
+            if floor['count'] and floor['worst_m'] > DOUBT_GAP_M:
+                doubted[worker.config['id']] = (
+                    f"carte écartée : son sol est à {floor['worst_m']*100:.0f} cm de celui de "
+                    f"{workers[base].config['name']} (penché de {floor['tilt_deg']:.1f}°)")
+        return doubted
 
     def publish(self, grid, zone_owner, active):
         given_up = list(self.given_up)

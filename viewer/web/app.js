@@ -651,8 +651,9 @@ function explored() {
   const lines = (mission.check || []).map(c => {
     const name = id => store.get(id)?.name || id;
     if (c.state === 'ok') return `${name(c.robot)} et ${name(c.reference)} : cartes cohérentes (${Math.round(c.match * 100)} % en commun)`;
-    if (c.state === 'moved') return `${name(c.robot)} : carte recalée de ${c.shift_m} m, ${c.yaw_deg}°`;
-    if (c.state === 'offset') return `${name(c.robot)} : écart de ${c.shift_m} m, ${c.yaw_deg}° en cours de confirmation`;
+    const tilt = c.tilt_deg ? `, sol penché de ${c.tilt_deg}°` : '';
+    if (c.state === 'moved') return `${name(c.robot)} : carte recalée de ${c.shift_m} m, ${c.yaw_deg}°${tilt}`;
+    if (c.state === 'offset') return `${name(c.robot)} : écart de ${c.shift_m} m, ${c.yaw_deg}°${tilt} en cours de confirmation`;
     return `${name(c.robot)} et ${name(c.reference)} : trop peu de terrain commun pour comparer`;
   });
   node.title = lines.join('\n') || 'Surface explorée par la flotte';

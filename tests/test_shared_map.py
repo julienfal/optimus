@@ -14,7 +14,7 @@ import numpy as np
 
 import bodies
 from exploration.explore import Explorer
-from perception import native_backend
+from perception import consistency, native_backend
 from perception.native_backend import SpatialCache, column_time
 from viewer import shared_map
 from viewer.shared_map import MapMirror, RemoteWorker, export, read
@@ -367,6 +367,36 @@ class TwoOptimusTests(unittest.TestCase):
         fleet = SimpleNamespace(report=['old'], offsets={})
         self.assertFalse(Explorer.recheck(fleet, workers, [rows, rows], robots, 0.25))
         self.assertEqual(fleet.report, [])
+
+    def test_a_received_map_whose_floor_is_tilted_is_left_out(self):
+        def bare_floor(slope):
+            i, j = np.meshgrid(np.arange(-64, 64), np.arange(-32, 32))
+            rows = np.zeros((i.size, 12), dtype=np.float32)
+            rows[:, 0], rows[:, 1], rows[:, 3] = i.ravel(), j.ravel(), 10
+            rows[:, 2] = rows[:, 5] = -slope*(rows[:, 0]+0.5)*0.125
+            return rows
+        workers = [SimpleNamespace(config=dict(id='patrol', name='Patrol'), integrated=10),
+                   SimpleNamespace(config=dict(id='scout', name='Scout', recheck=False), integrated=math.inf)]
+        doubted = Explorer.doubt(None, workers, [bare_floor(0.0), bare_floor(0.045)], 0.125)
+        self.assertEqual(list(doubted), ['scout'])
+        self.assertIn('penché de 2.6', doubted['scout'])
+        self.assertEqual(Explorer.doubt(None, workers, [bare_floor(0.0), bare_floor(0.002)], 0.125), {})
+        # A map compared here (no "recheck": false) is moved, never left out.
+        workers[1].config.pop('recheck')
+        self.assertEqual(Explorer.doubt(None, workers, [bare_floor(0.0), bare_floor(0.045)], 0.125), {})
+
+    def test_a_map_moved_with_a_tilt_has_its_floor_raised_where_it_stands(self):
+        worker = RobotWorker(dict(ROBOT), None)
+        self.addCleanup(worker.stop)
+        look(worker, 0.0, 4.0, stamp=10.0)
+        before = by_cell(worker.cache.columns())
+        worker.reanchor(consistency.tilt(0.03, 0.0, 0.10), 'sol redressé')
+        after = by_cell(worker.cache.columns())
+        self.assertEqual(len(after), len(before))
+        known = np.isfinite(before[:, 2])
+        x = (before[:, 0]+0.5)*0.25
+        np.testing.assert_allclose(after[known, 2], before[known, 2]+0.03*x[known]+0.10, atol=0.01)
+        self.assertEqual(worker.map_moves, 1)
 
     def test_a_map_is_not_given_before_it_is_placed(self):
         source = RobotWorker(dict(ROBOT), None)

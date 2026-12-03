@@ -30,6 +30,10 @@ from scipy.spatial import cKDTree
 
 OBSTACLE_SCORE = 3     # evidence from which a column is an obstacle (as in exploration/explore.py)
 KNOWN_WEIGHT = 6       # ground observations from which a column is well known
+FLOOR_MIN_CELLS = 200      # cells of bare floor two maps must share for their floors to be compared
+FLOOR_MIN_SPREAD_M = 1.0   # ... spread this much in every direction for a tilt to be told from them
+LIFT_GAP_M = 0.10          # floors this far apart everywhere: one map is lifted onto the other
+TILT_GAP_M = 0.05          # floors that part by this much somewhere: one map is tilted onto the other
 
 
 def motion(yaw=0.0, x=0.0, y=0.0, z=0.0):
@@ -50,6 +54,75 @@ def describe(move):
     """(shift in metres, rotation in degrees, vertical shift) of a rigid transform at the origin."""
     return (float(np.hypot(move[0, 3], move[1, 3])), math.degrees(math.atan2(move[1, 0], move[0, 0])),
             float(move[2, 3]))
+
+
+def tilt(a, b, c=0.0):
+    """4×4 rigid transform that takes a floor lying a·x+b·y+c under another one onto it:
+    a small rotation about a horizontal axis, then a lift."""
+    slope = math.hypot(a, b)
+    move = np.eye(4)
+    if slope > 1e-9:
+        axis = np.array([b, -a, 0.0])/slope
+        angle = math.atan(slope)
+        cross = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        move[:3, :3] = np.eye(3)+math.sin(angle)*cross+(1-math.cos(angle))*(cross @ cross)
+    move[2, 3] = c
+    return move
+
+
+def floor_gap(reference, other, cell, move=None):
+    """How far the floor of `other` lies under the floor of `reference`, on the cells both
+    know well as bare floor (`other` taken through `move` first, 4×4 about the vertical).
+
+    → dict(count, lift_m: the median gap, plane: (a, b, c) of the gap a·x+b·y+c in metres
+    or None when the cells do not spread enough to tell a tilt, worst_m: the gap that one
+    cell in ten exceeds, tilt_deg). A map whose odometry frame is not level (2 to 3
+    degrees on a real robot, 3 Dec 2026) has its floor half a metre off 10 m away: the
+    median alone says nothing of it."""
+    result = dict(count=0, lift_m=0.0, plane=None, worst_m=0.0, tilt_deg=0.0)
+    bare = (reference[:, 3] >= KNOWN_WEIGHT) & (reference[:, 4] == 0) & np.isfinite(reference[:, 2])
+    ground = {(int(r[0]), int(r[1])): float(r[2]) for r in reference[bare]}
+    seen = other[(other[:, 3] >= KNOWN_WEIGHT) & (other[:, 4] == 0) & np.isfinite(other[:, 2])]
+    spots = (seen[:, :2]+0.5)*cell
+    if move is not None:
+        spots = spots @ move[:2, :2].T+move[:2, 3]
+    keys = np.floor(spots/cell).astype(np.int64)
+    shared = np.array([key in ground for key in map(tuple, keys.tolist())], dtype=bool)
+    if shared.sum() < FLOOR_MIN_CELLS:
+        return result
+    spots = spots[shared]
+    gaps = np.array([ground[key] for key in map(tuple, keys[shared].tolist())])-seen[shared, 2]
+    result.update(count=int(len(gaps)), lift_m=float(np.median(gaps)),
+                  worst_m=float(np.percentile(np.abs(gaps), 90)))
+    spread = np.sqrt(np.linalg.eigvalsh(np.cov(spots.T)).min())
+    if spread < FLOOR_MIN_SPREAD_M:
+        return result
+    # A plane through the gaps, without the cells that are far from it (a table top, a
+    # reflection under a shiny floor): fitted, the outliers set aside, fitted again.
+    design = np.column_stack((spots, np.ones(len(spots))))
+    keep = np.ones(len(gaps), dtype=bool)
+    plane = None
+    for _ in range(4):
+        plane = np.linalg.lstsq(design[keep], gaps[keep], rcond=None)[0]
+        left = gaps-design @ plane
+        scatter = 1.4826*np.median(np.abs(left[keep]-np.median(left[keep])))
+        keep = np.abs(left) < max(3*scatter, 0.03)
+        if keep.sum() < FLOOR_MIN_CELLS//2:
+            return result
+    fitted = np.abs(design @ plane)
+    result.update(plane=tuple(float(v) for v in plane), worst_m=float(np.percentile(fitted, 90)),
+                  tilt_deg=math.degrees(math.atan(math.hypot(plane[0], plane[1]))))
+    return result
+
+
+def level(floor):
+    """4×4 that brings the floor measured by `floor_gap` onto the reference's, or None
+    when the two floors already agree."""
+    if floor['plane'] is not None and floor['worst_m'] > TILT_GAP_M:
+        return tilt(*floor['plane'])
+    if floor['plane'] is None and floor['count'] and abs(floor['lift_m']) > LIFT_GAP_M:
+        return motion(z=floor['lift_m'])
+    return None
 
 
 def cells_of(columns):
@@ -298,37 +371,38 @@ class Monitor:
 def compare(reference, other, centre, cell=0.25):
     """Map of `other` against the map of `reference` (elevation column tables).
 
-    → dict(state, move, match, identity, shift_m, yaw_deg, lift_m): state is 'ok',
-    'offset' (move = 4×4 bringing `other` onto `reference`) or 'unknown' when the
-    two maps share too little to tell."""
+    → dict(state, move, match, identity, shift_m, yaw_deg, lift_m, tilt_deg): state is
+    'ok', 'offset' (move = 4×4 bringing `other` onto `reference`) or 'unknown' when the
+    two maps share too little to tell. The floors are compared whatever the obstacles
+    say: two maps with few obstacles in common can still be levelled."""
     obstacles, known = cells_of(reference)
     theirs, _ = cells_of(other)
-    result = dict(state='unknown', move=None, match=0.0, identity=0.0, shift_m=0.0, yaw_deg=0.0, lift_m=0.0)
-    if len(theirs) < 120 or len(obstacles) < 120:
+    result = dict(state='unknown', move=None, match=0.0, identity=0.0, shift_m=0.0, yaw_deg=0.0, lift_m=0.0,
+                  tilt_deg=0.0)
+
+    def floors(placed):
+        """`result` with the two floors brought together, `other` being where `placed` puts it."""
+        floor = floor_gap(reference, other, cell, placed)
+        flat = level(floor)
+        if flat is None:
+            return result
+        move = flat if placed is None else flat @ placed
+        result.update(state='offset', move=move, lift_m=float(flat[2, 3]), tilt_deg=floor['tilt_deg'])
         return result
-    query = (theirs+0.5)*cell
-    found = register(obstacles, known, query, centre, cell)
+
+    found = None
+    if len(theirs) >= 120 and len(obstacles) >= 120:
+        found = register(obstacles, known, (theirs+0.5)*cell, centre, cell)
     if found is None or found['count'] < 120 or found['known'] < 0.4 or found['match'] < 0.5:
-        return result
-    move = about(found['yaw'], found['centre'], (found['dx'], found['dy']))
+        return floors(None)     # the obstacles say nothing: the floors may
+    result.update(match=found['match'], identity=found['identity'])
     small = math.hypot(found['dx'], found['dy']) < 0.2 and abs(found['yaw']) < math.radians(1.0)
-    # Height of the shared ground, once the maps are superposed.
-    ground = {(int(r[0]), int(r[1])): r[2] for r in reference[reference[:, 3] >= KNOWN_WEIGHT]}
-    seen = other[other[:, 3] >= KNOWN_WEIGHT]
-    spots = (seen[:, :2]+0.5)*cell
-    if not small:
-        spots = spots @ move[:2, :2].T+move[:2, 3]
-    keys = np.floor(spots/cell).astype(np.int64)
-    gaps = np.array([ground[key]-z for key, z in zip(map(tuple, keys.tolist()), seen[:, 2].tolist()) if key in ground])
-    lift = float(np.median(gaps)) if len(gaps) >= 200 else 0.0
-    lift = lift if abs(lift) > 0.10 else 0.0
-    result.update(match=found['match'], identity=found['identity'], lift_m=lift)
-    if small and not lift:
+    if small:
         result['state'] = 'ok'
-        return result
-    if not small and found['match']-found['identity'] < 0.12:
-        return result           # an offset no better than staying put: not convincing
-    move = motion(z=lift) @ (motion() if small else move)
-    shift, turn, _ = describe(about(found['yaw'], (0, 0), (found['dx'], found['dy']))) if not small else (0.0, 0.0, 0.0)
+        return floors(None)
+    if found['match']-found['identity'] < 0.12:
+        return floors(None)     # an offset no better than staying put: not convincing
+    move = about(found['yaw'], found['centre'], (found['dx'], found['dy']))
+    shift, turn, _ = describe(about(found['yaw'], (0, 0), (found['dx'], found['dy'])))
     result.update(state='offset', move=move, shift_m=shift, yaw_deg=turn)
-    return result
+    return floors(move)

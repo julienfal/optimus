@@ -28,6 +28,23 @@ LIGHT_MAP_PERIOD_S = 3.0      # 8 s before the clouds were packed (viewer/light.
 LIGHT_SCAN_STRIDE = 3
 
 
+def moved_columns(rows, move, cell):
+    """The rows of `SpatialCache.columns` after the whole map went through `move` (4×4),
+    x and y in metres as `import_columns` takes them. A move that tilts the map (its
+    floor brought onto another robot's) raises each column by what the tilt gives where
+    it stands; about the vertical alone, every column rises by the same shift."""
+    turn, shift = move[:3, :3], move[:3, 3]
+    rows = rows.copy()
+    ground = np.nan_to_num(rows[:, 2].astype(np.float64))     # a column without ground: as at height 0
+    before = np.column_stack(((rows[:, :2]+0.5)*cell, ground))
+    after = before @ turn.T+shift
+    rise = after[:, 2]-before[:, 2]
+    rows[:, :2] = after[:, :2]
+    rows[:, 2] += rise
+    rows[:, 5] += rise
+    return rows
+
+
 def carry(move, points, rotation, origin, pose):
     """A scan and its pose taken through a rigid 4×4 `move` (rotation about the vertical)."""
     turn, shift = move[:3, :3], move[:3, 3]
@@ -366,11 +383,7 @@ class RobotWorker:
             geometry = self.cache.snapshot()[0].copy()
             geometry[:, :3] = geometry[:, :3] @ turn.T+shift
             cell = self.cache.elevation_cell
-            rows = self.cache.columns().copy()
-            centres = np.column_stack(((rows[:, :2]+0.5)*cell, np.zeros(len(rows)))) @ turn.T+shift
-            rows[:, :2] = centres[:, :2]
-            rows[:, 2] += shift[2]
-            rows[:, 5] += shift[2]
+            rows = moved_columns(self.cache.columns(), move, cell)
             previous, self.cache = self.cache, self.new_cache()
             self.cache.restore(geometry)
             self.cache.import_columns(rows)

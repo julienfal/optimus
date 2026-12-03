@@ -160,6 +160,7 @@ class MarkTests(unittest.TestCase):
         self.stand = Stand()
         fleet = explore.Explorer.__new__(explore.Explorer)
         fleet.proxies, fleet.ordered, fleet.placed = {}, set(), {}    # no robot driven elsewhere
+        fleet.doubted = {}                                   # no map received from another Optimus
         fleet.tasks = {'patrol': SimpleNamespace(worker=self.stand, body=BODY)}
         fleet.blocked = []
         self.fleet = fleet

@@ -6,7 +6,7 @@ from perception import consistency as C
 from perception.native_backend import SpatialCache
 from sources import synthetic_lidar as L
 from sources.demo_source import scene
-from viewer.stream_worker import RobotWorker, calculate_ground, carry
+from viewer.stream_worker import RobotWorker, calculate_ground, carry, moved_columns
 
 SCENE = scene('yard')
 SCENE.movers.clear()       # a still world: every disagreement comes from the frame
@@ -51,6 +51,54 @@ class Replay:
 
     def obstacles(self):
         return int((self.cache.columns()[:, 4] >= 3).sum())
+
+
+FLOOR_CELL = 0.125
+
+
+def bare_floor(a=0.0, b=0.0, c=0.0, half_width=32):
+    """Elevation columns of a bare floor 16 m long, lying a·x+b·y+c under the level."""
+    i, j = np.meshgrid(np.arange(-64, 64), np.arange(-half_width, half_width))
+    rows = np.zeros((i.size, 12), dtype=np.float32)
+    rows[:, 0], rows[:, 1] = i.ravel(), j.ravel()
+    x, y = (rows[:, 0]+0.5)*FLOOR_CELL, (rows[:, 1]+0.5)*FLOOR_CELL
+    rows[:, 2] = rows[:, 5] = -(a*x+b*y+c)
+    rows[:, 3] = 10
+    return rows
+
+
+class FloorTests(unittest.TestCase):
+    """Two maps of one floor, by two robots: the odometry frame of one is not level
+    (2.6 degrees between the Scout and the Patrol, 3 Dec 2026)."""
+
+    def test_a_tilted_floor_is_found_and_brought_back(self):
+        level = bare_floor()
+        tilted = bare_floor(a=math.tan(math.radians(1.6)), b=math.tan(math.radians(2.5)), c=0.06)
+        tilted[::37, 2] += 0.4                              # a few things taken for the floor
+        floor = C.floor_gap(level, tilted, FLOOR_CELL)
+        self.assertAlmostEqual(floor['tilt_deg'], 2.97, delta=0.05)
+        self.assertGreater(floor['worst_m'], 0.25)          # one cell in ten is more than 0.25 m off
+        move = C.level(floor)
+        back = moved_columns(tilted, move, FLOOR_CELL)
+        back[:, :2] = np.floor(back[:, :2]/FLOOR_CELL)
+        after = C.floor_gap(level, back, FLOOR_CELL)
+        self.assertLess(after['worst_m'], 0.02)
+        self.assertIsNone(C.level(after))
+
+    def test_floors_that_agree_within_a_few_centimetres_are_left_alone(self):
+        self.assertIsNone(C.level(C.floor_gap(bare_floor(), bare_floor(c=0.03), FLOOR_CELL)))
+        self.assertIsNone(C.level(C.floor_gap(bare_floor(), bare_floor()[:100], FLOOR_CELL)))   # too little in common
+
+    def test_a_narrow_strip_tells_a_lift_but_no_tilt(self):
+        strip = C.floor_gap(bare_floor(half_width=4), bare_floor(a=0.04, c=0.2, half_width=4), FLOOR_CELL)
+        self.assertIsNone(strip['plane'])
+        self.assertAlmostEqual(C.level(strip)[2, 3], 0.2, delta=0.02)
+
+    def test_two_maps_with_no_obstacle_in_common_are_still_levelled(self):
+        found = C.compare(bare_floor(), bare_floor(a=0.03, b=-0.02), (0.0, 0.0), FLOOR_CELL)
+        self.assertEqual(found['state'], 'offset')
+        self.assertAlmostEqual(found['tilt_deg'], math.degrees(math.atan(math.hypot(0.03, 0.02))), delta=0.05)
+        self.assertEqual(C.compare(bare_floor(), bare_floor(), (0.0, 0.0), FLOOR_CELL)['state'], 'unknown')
 
 
 class RegisterTests(unittest.TestCase):
