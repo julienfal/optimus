@@ -107,9 +107,10 @@ class OtherBodyTests(unittest.TestCase):
     """Two robots: A drove along y = 0 to x = 4; B, parked at (0, -6), watches."""
     config = dict(explore.DEFAULTS)
 
-    def grid(self, found_by_b, a_trail_age=0.0):
+    def grid(self, found_by_b, a_trail_age=0.0, a_absent=False):
         trail, ages = trail_along_x(-4.0, 4.0, now_s=a_trail_age)
-        a = dict(id='a', columns=0, pose=(4.0, 0.0, 0.0, 0.0), trail=trail, trail_ages=ages, radius_m=0.6)
+        a = dict(id='a', columns=0, pose=(4.0, 0.0, 0.0, 0.0), trail=trail, trail_ages=ages, radius_m=0.6,
+                 absent=a_absent)
         b = dict(id='b', columns=1, pose=(0.0, -6.0, 0.0, 0.0), trail=[], trail_ages=[], radius_m=0.6)
         return explore.build_map([columns(), columns(found=found_by_b)], CELL, [a, b], self.config)
 
@@ -117,6 +118,12 @@ class OtherBodyTests(unittest.TestCase):
         grid = self.grid([(4.1, 0.1, 0.1), (4.4, 0.3, 0.1)])        # where A stands now
         self.assertNotEqual(grid.cls[grid.index(4.1, 0.1)], OBSTACLE)
         self.assertNotEqual(grid.cls[grid.index(4.4, 0.3)], OBSTACLE)
+
+    def test_what_stands_where_a_silent_robot_was_is_an_obstacle(self):
+        # A has sent nothing for a while: it may have left, and B sees something where it was
+        grid = self.grid([(4.1, 0.1, 0.1), (4.4, 0.3, 0.1)], a_absent=True)
+        self.assertEqual(grid.cls[grid.index(4.1, 0.1)], OBSTACLE)
+        self.assertEqual(grid.cls[grid.index(4.4, 0.3)], OBSTACLE)
 
     def test_nor_what_was_found_as_it_passed(self):
         # A was at x = 0 eight seconds ago; B found something there nine seconds ago: A

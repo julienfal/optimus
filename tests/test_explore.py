@@ -1,4 +1,5 @@
 """Traversability map, frontiers, task allocation, path search, orders by hand and obstacle fading."""
+from types import SimpleNamespace
 import math
 import struct
 import threading
@@ -118,6 +119,29 @@ class MapTests(unittest.TestCase):
         self.assertNotEqual(chosen[0][0], zone)
         other = grid.world(*chosen[0][1])
         self.assertGreater(math.hypot(other[0]-there[0], other[1]-there[1]), explore.CLAIM_M)
+
+
+class AbsentTests(unittest.TestCase):
+    """A robot that has gone silent no longer counts for the others."""
+
+    def worker(self, robot, seen_at, goal=(5.0, 0.0)):
+        return SimpleNamespace(config=dict(id=robot), completed_at=seen_at, error='',
+                               task_status=lambda: dict(busy=True, goal=list(goal)))
+
+    def test_a_robot_without_a_scan_for_long_is_absent(self):
+        workers = [self.worker('patrol', 99.5), self.worker('scout', 60.0), self.worker('new', None)]
+        robots = [dict(id='patrol'), dict(id='scout'), dict(id='new')]
+        absent = explore.absent_robots(workers, robots, 100.0, 10.0)
+        self.assertEqual(list(absent), ['scout'])
+        self.assertAlmostEqual(absent['scout'], 40.0)
+        self.assertEqual([robot.get('absent', False) for robot in robots], [False, True, False])
+
+    def test_it_claims_no_zone(self):
+        fleet = explore.Explorer.__new__(explore.Explorer)
+        workers = [self.worker('scout', 60.0)]
+        self.assertEqual(fleet.heading_elsewhere(workers), [('scout', (5.0, 0.0))])
+        fleet.absent = {'scout': 40.0}
+        self.assertEqual(fleet.heading_elsewhere(workers), [])
 
 
 def seen(size=10.0, height=lambda x, y: 0*x, standing=(), hidden=()):
