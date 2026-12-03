@@ -5,6 +5,7 @@
 | Outil | Usage |
 |---|---|
 | `install_dependencies.py` | `python3 tools/install_dependencies.py` — télécharge SciPy et le client Zenoh (versions figées, empreintes vérifiées) dans `vendor/`. Le Python du système n'est pas modifié. |
+| `beside_from_scene.py` | `python3 tools/beside_from_scene.py robots.duo.json http://192.168.14.55:8094` — écrit dans la scène où le robot placé par `beside` se trouve à l'instant par rapport à l'autre, lu dans la scène qui tourne (un GET). À lancer robots arrêtés avant chaque relance de la scène ; refuse tant qu'un robot roule ou que les cartes ne sont pas d'accord. |
 | `capture_scans.py` | `python3 -m tools.capture_scans sim-husky 60 capture.pkl` — enregistre 60 s de scans d'un robot Zenoh avec leurs poses. |
 | `evaluate_detection.py` | `python3 -m tools.evaluate_detection` — mesure sol, dynamique et suivi sur trois scènes simulées étiquetées ; `--all` ajoute les anciennes méthodes ; `--replay capture.pkl` rejoue un enregistrement réel (sans étiquettes). |
 | `evaluate_watch.py` | `python3 -m tools.evaluate_watch 300` — joue la démo 2 sans navigateur pendant 300 s et compare la surveillance à la vérité du monde simulé : temps en vue, temps suivi et identité donnée à chaque personne, contacts qui n'étaient personne. |

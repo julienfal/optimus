@@ -47,9 +47,13 @@
       ],
       "beside": {
         "robot": "patrol",
-        "offset": [6.08, -0.02, 169.0]
+        "offset": [12.17, 0.27, 20.4]
       },
       "min_range_m": 0.7,
+      "sensor_height_m": 0.41,
+      "ground_max_rise_deg": 2.0,
+      "ground_rise_margin_m": 0.06,
+      "ground_floor_band_m": 0.15,
       "dynamic_ratio": 0.25,
       "cache_radius_m": 30,
       "voxel_m": 0.05,
