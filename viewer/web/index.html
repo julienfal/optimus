@@ -32,9 +32,9 @@
         <span><i style="background:#6858b2"></i>Passe dessous</span><span><i style="background:#60803e"></i>Franchissable</span>
       </div>
       <div class="group" id="legend-rgb" role="status" hidden></div>
-      <div class="group" id="legend-heatmap" aria-label="Heat map : ce que le LiDAR a touché depuis le début de la carte, du moins touché au plus touché, et le sol qu’il peut mesurer en théorie" hidden>
-        <span><i class="field" aria-hidden="true"></i>Sol mesurable en théorie</span>
-        <span>Peu touché<i class="ramp" aria-hidden="true"></i>Très touché</span>
+      <div class="group" id="legend-heatmap" aria-label="Heat map : où retourner voir. Bleu où le LiDAR vient de regarder, de plus en plus rouge avec le temps, rouge où il n’a jamais regardé ; le pointillé borne ce qu’un regard couvre" hidden>
+        <span><i class="field" aria-hidden="true"></i>Portée d’un regard</span>
+        <span>Sûr : vu à l’instant<i class="ramp" aria-hidden="true"></i>À risque : inconnu, ou pas revu depuis longtemps</span>
         <span id="heat-note" role="status">Chargement…</span>
       </div>
       <div class="group" id="scale" role="img" aria-label="Échelle d’élévation" hidden>
@@ -145,7 +145,7 @@
         >Visualisation sémantique</button>
       <button data-mode="robot">Robots</button>
       <button data-mode="heatmap" aria-pressed="false"
-        title="Ce que le LiDAR a le plus touché depuis le début de la carte (sol, murs, objets) ; le pointillé borne le sol qu’il peut mesurer à l’instant"
+        title="Où retourner voir : bleu là où le LiDAR vient de regarder, de plus en plus rouge à mesure que le temps passe, rouge là où il n’a jamais regardé"
         >Heat map</button>
     </div>
   </div>

@@ -197,7 +197,7 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #legend-heatmap i { width: 12px; height: 12px; border-radius: 2px; }
 #legend-heatmap i.field { width: 18px; height: 0; border-radius: 0; border-top: 2px dashed #ffe8c4; }
 #legend-heatmap i.ramp { width: 96px; height: 10px; border: 1px solid var(--line);
-  background: linear-gradient(90deg, #22062c, #540a2c 20%, #9e121c 40%, #e0340e 58%, #fc8014 74%, #ffd042 88%, #fffade); }
+  background: linear-gradient(90deg, #1640b0, #2670ec 22%, #7a56de 45%, #ce3e96 65%, #f63446 84%, #ff281c); }
 #heat-note { padding-left: 8px; border-left: 1px solid var(--line); }
 #scale .ramp { width: 96px; height: 6px; border-radius: 3px;
                background: linear-gradient(90deg, #1e2c58, #247696, #76c6a8, #f4f0d4); }

@@ -195,20 +195,22 @@ function software(list, view, grounds) {
   buffer.getContext('2d').putImageData(image, 0, 0);
   ctx.drawImage(buffer, 0, 0, w, h);
 }
-// Heat map: how much each robot's lidar has touched each place since its map began, the
-// floor and what stands on it (viewer/heatmap.py), painted like a map of where people
-// run: nearly black where it hardly touched anything, then red, orange and white.
-const HEAT_STOPS = [[0, [34, 6, 44]], [.2, [84, 10, 44]], [.4, [158, 18, 28]], [.58, [224, 52, 14]],
-                    [.74, [252, 128, 20]], [.88, [255, 208, 66]], [1, [255, 250, 222]]];
+// Heat map: what needs a look (viewer/heatmap.py). A place a lidar has just seen is blue
+// (safe); it warms up as time passes, through violet, to red; a place never seen is red.
+// Blue and red at the operator's request (3 Dec 2026); the way between them goes through
+// violet and pink, each stop set by hand: a straight mix of the two is a dull brown-mauve.
+const HEAT_STOPS = [[0, [22, 64, 176]], [.22, [38, 112, 236]], [.45, [122, 86, 222]], [.65, [206, 62, 150]],
+                    [.84, [246, 52, 70]], [1, [255, 40, 28]]];
 const HEAT_BANDS = 32;                           // the 255 levels are painted in this many colours
-const HEAT_FIELD = 'rgba(255, 232, 196, .75)';   // the dashed circles of the theoretical field
+const HEAT_FIELD = 'rgba(255, 232, 196, .75)';   // the dashed circles around each lidar
+let heatMerged = null;                           // {key, picture}: the robots shown, as one picture
 function heatColor(share) {
   let k = 1;
   while (k < HEAT_STOPS.length - 1 && HEAT_STOPS[k][0] < share) k++;
   const [from, low] = HEAT_STOPS[k - 1], [to, high] = HEAT_STOPS[k];
   const mix = Math.min(1, Math.max(0, (share - from) / (to - from)));
   const channels = low.map((value, index) => Math.round(value + (high[index] - value) * mix));
-  return `rgba(${channels.join(', ')}, ${(.5 + .5 * Math.min(1, share / .4)).toFixed(2)})`;
+  return `rgba(${channels.join(', ')}, ${(.62 + .38 * Math.min(1, share / .4)).toFixed(2)})`;
 }
 const HEAT_COLORS = Array.from({length: HEAT_BANDS}, (_, band) => heatColor((band + .5) / HEAT_BANDS));
 let heatLayer = null;                            // the heat alone, to lay it twice: as a halo, then sharp
@@ -231,14 +233,43 @@ async function loadHeat() {
       robot.heat.levels = bytes(robot.heat.levels);
       robot.heat.heights = bytes(robot.heat.heights);
     }
-    heat = data;
-    $('heat-note').textContent = 'Retours du LiDAR cumulés depuis le début de la carte, échelle logarithmique';
+    heat = data; heatMerged = null;
+    const times = Object.values(data.robots).filter(robot => robot.heat).map(robot => robot.heat.time_s);
+    $('heat-note').textContent = times.length
+      ? `Une zone laissée de côté est à 63 % de chaleur après ${duration(Math.min(...times))}` : 'En attente du LiDAR';
   } catch {
     if (heatRequest === request) $('heat-note').textContent = 'Données indisponibles';
   } finally {
     if (heatRequest === request) heatRequest = null;
     requestDraw();
   }
+}
+
+function duration(seconds) {
+  return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 6) / 10} min`.replace('.', ',');
+}
+
+// One picture for all the robots shown. Where several looked, the coldest counts: a place
+// one of them has just seen needs no look, however long ago the others saw it.
+function coldest(pictures) {
+  if (pictures.length === 1) return pictures[0];
+  const i0 = Math.min(...pictures.map(p => p.i0)), j0 = Math.min(...pictures.map(p => p.j0));
+  const columns = Math.max(...pictures.map(p => p.i0 + p.width)) - i0;
+  const rows = Math.max(...pictures.map(p => p.j0 + p.height)) - j0;
+  const z0 = Math.min(...pictures.map(p => p.z0)), step = pictures[0].z_step_m;
+  const levels = new Uint8Array(columns * rows), heights = new Uint8Array(columns * rows);
+  for (const p of pictures) {
+    const lift = Math.round((p.z0 - z0) / step);
+    for (let b = 0; b < p.height; b++) for (let a = 0; a < p.width; a++) {
+      const level = p.levels[b * p.width + a];
+      if (!level) continue;
+      const k = (b + p.j0 - j0) * columns + a + p.i0 - i0;
+      if (levels[k] && levels[k] <= level) continue;
+      levels[k] = level;
+      heights[k] = Math.min(255, p.heights[b * p.width + a] + lift);
+    }
+  }
+  return {i0, j0, width: columns, height: rows, z0, z_step_m: step, levels, heights};
 }
 
 // A dashed circle on the ground, `radius` metres around (x, y) at height z.
@@ -284,13 +315,10 @@ function drawHeat(visible) {
   const layer = heatLayer.getContext('2d');
   layer.clearRect(0, 0, heatLayer.width, heatLayer.height);
   const outlines = Array.from({length: HEAT_BANDS}, () => new Path2D());
-  for (const robot of included) {
-    const picture = heat.robots[robot.id].heat;
-    if (picture) heatOutlines(picture, heat.cell_m, axes, outlines);
-  }
-  // Where two robots measured the same ground the brighter of the two shows: adding
-  // their colours turned the whole of a shared hall white.
-  layer.globalCompositeOperation = 'lighten';
+  const pictures = included.map(robot => heat.robots[robot.id].heat).filter(Boolean);
+  const key = included.map(robot => `${robot.id}:${robot.epoch}`).join(' ');
+  if (pictures.length && heatMerged?.key !== key) heatMerged = {key, picture: coldest(pictures)};
+  if (pictures.length) heatOutlines(heatMerged.picture, heat.cell_m, axes, outlines);
   outlines.forEach((outline, band) => { layer.fillStyle = HEAT_COLORS[band]; layer.fill(outline); });
   ctx.save();
   if ('filter' in ctx) {                         // the halo; a browser without it shows the heat sharp only
@@ -303,7 +331,8 @@ function drawHeat(visible) {
   ctx.globalCompositeOperation = 'source-over';
   ctx.globalAlpha = 1;
   ctx.drawImage(heatLayer, 0, 0, width, height);
-  // Where each lidar could measure the ground in theory: between these two circles.
+  // Around each lidar: how far a look counts, and (inner circle) where its lowest ring
+  // reaches the floor: closer, it sees what stands on the floor, not the floor.
   ctx.lineWidth = 1.5; ctx.setLineDash([7, 6]);
   ctx.strokeStyle = HEAT_FIELD;
   for (const robot of included) {

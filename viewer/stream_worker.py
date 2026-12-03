@@ -18,7 +18,7 @@ from perception.native_backend import SpatialCache
 from perception.objects import Tracker
 from sources.base import TransformUnavailable
 from viewer.light import pack_cloud
-from viewer.heatmap import Heatmap, field
+from viewer.heatmap import HEAT_TIME_S, LOOK_RANGE_M, Heatmap, field
 
 
 # What a viewer elsewhere on the network receives, so that a few spectators on
@@ -257,7 +257,7 @@ class RobotWorker:
         self.pose = None
         self.trail = []
         self.trail_stamps = []   # sensor time at each point of the trail (exploration: trail_ages)
-        self.heatmap = Heatmap()
+        self.heatmap = self.new_heatmap()
         self.sensor = None       # where the sensor was at the last scan (map frame)
         self.error = 'En attente du LiDAR'
         self.completed_at = None
@@ -402,7 +402,7 @@ class RobotWorker:
             with self.state_lock:
                 self.objects = []
                 self.trail = [[round(float(v), 2) for v in turn @ np.asarray(point)+shift] for point in self.trail]
-                self.heatmap = Heatmap()    # the cells were measured in the old frame
+                self.heatmap = self.new_heatmap()    # the cells were seen in the old frame
                 self.sensor = None
                 if self.pose:
                     self.pose = carry(move, np.zeros((0, 3)), np.eye(3), np.zeros(3), self.pose)[3]
@@ -442,7 +442,7 @@ class RobotWorker:
                 self.pose = None
                 self.trail = []
                 self.trail_stamps = []
-                self.heatmap = Heatmap()
+                self.heatmap = self.new_heatmap()
                 self.sensor = None
                 self.error = 'Réinitialisation de l’odométrie'
 
@@ -560,7 +560,7 @@ class RobotWorker:
                 floor_z = None
                 if self.config.get('sensor_height_m') is not None:
                     floor_z = float(origin[2])-self.config['sensor_height_m']
-                heatmap.measure(points, floor_z)
+                heatmap.measure(points, floor_z, origin, now)
                 self.sensor = [float(value) for value in origin]
             if self.trail and math.dist(self.trail[-1], pose[:3]) > 3.0:
                 self.trail = []      # the robot was moved: a new path starts here
@@ -630,14 +630,22 @@ class RobotWorker:
                                       self.map_epoch, now)
         return light[:4]
 
+    def new_heatmap(self):
+        """An empty heat map with this robot's time constant and look range."""
+        return Heatmap(self.config.get('heat_time_s', HEAT_TIME_S), self.config.get('heat_range_m', LOOK_RANGE_M))
+
     def heat_snapshot(self):
-        """For the page's heat map: how much its lidar has touched each cell since its
-        map began (None before any scan), and where it could measure the ground in
-        theory (viewer/heatmap.py)."""
+        """For the page's heat map: how warm each place is, cold when its lidar has just
+        seen it and warmer as time passes, hottest where it never looked (None before
+        any scan), and how far a look counts around the lidar (viewer/heatmap.py)."""
         with self.state_lock:
             current = self.epoch == self.cache_epoch
-            heat = self.heatmap.snapshot() if current else None
-            return dict(epoch=self.epoch, heat=heat, field=field(self.config, self.sensor if current else None))
+            epoch = self.epoch
+            heatmap = self.heatmap.copy() if current else None
+            sensor = self.sensor if current else None
+        # the picture is made outside the lock: the scans do not wait for it
+        heat = heatmap.snapshot() if heatmap else None
+        return dict(epoch=epoch, heat=heat, field=field(self.config, sensor, heatmap.range_m if heatmap else None))
 
     def status(self, light=False):
         now = time.monotonic()
