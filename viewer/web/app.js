@@ -18,12 +18,11 @@ let scene = null, switching = false; // what the server shows: the 'live' robots
 let sceneList = [];                 // the scenes the server offers: [{id, label, title}]
 let mission = null;                 // exploration: tasks, zones, state (from /api/state)
 let watch = null;                   // surveillance of a post: perimeter and contacts, when the scene has one
-let heat = null, heatLoading = false; // importance of the ground still to identify, when the scene has sectors
+let heat = null, heatLoading = false; // heat map of the ground: what is still to identify, what is to see again
 let missionRows = null, missionMesh = null, missionVersion = 0, missionLoading = false;
 let missionFor = null;              // the robot whose body the exploration map is drawn for
 let minimap = null;                 // the raster shown top right, with its screen-to-world mapping
 const rasters = {};                 // minimap rasters, rebuilt only when their data changes
-let heat = null, heatRequest = null, nextHeatPoll = 0;
 let listed = false;                 // robot list shown (click on the title)
 try { listed = localStorage.getItem('optimus-robots') === '1'; } catch (error) { /* private browsing */ }
 let zoom = 12, center = [0, 0, 0], azimuth = Math.PI / 4, elevation = .7;
@@ -113,8 +112,8 @@ function options() {
   const [low, high] = heightRange(), surface = mode === 'elevation' || mode === 'explore';
   return {...basis(), width, height, zoom, center, low, high, contour: contourStep(low, high),
           far: Math.max(20, Math.hypot(width, height) / zoom),
-          mode: {classes: 0, elevation: 1, robot: 2, explore: 0, rgb: 3, semantic: 3, heatmap: 3}[mode],
-          noTrace: mode === 'explore' || mode === 'heatmap',
+          mode: {classes: 0, elevation: 1, robot: 2, explore: 0, rgb: 3, semantic: 3}[mode],
+          noTrace: mode === 'explore',
           // The terrain surface replaces the ground points in the elevation and exploration views.
           hide: [0, 1, 2, 3].map(k => hidden.has(k) || (surface && k === 1 && terrains(shown()).length > 0))};
 }
@@ -203,155 +202,6 @@ function software(list, view, grounds) {
   buffer.getContext('2d').putImageData(image, 0, 0);
   ctx.drawImage(buffer, 0, 0, w, h);
 }
-// Heat map: what needs a look (viewer/heatmap.py). A place a lidar has just seen is blue
-// (safe); it warms up as time passes, through violet, to red; a place never seen is red.
-// Blue and red at the operator's request (3 Dec 2026); the way between them goes through
-// violet and pink, each stop set by hand: a straight mix of the two is a dull brown-mauve.
-const HEAT_STOPS = [[0, [22, 64, 176]], [.22, [38, 112, 236]], [.45, [122, 86, 222]], [.65, [206, 62, 150]],
-                    [.84, [246, 52, 70]], [1, [255, 40, 28]]];
-const HEAT_BANDS = 32;                           // the 255 levels are painted in this many colours
-const HEAT_FIELD = 'rgba(255, 232, 196, .75)';   // the dashed circles around each lidar
-let heatMerged = null;                           // {key, picture}: the robots shown, as one picture
-function heatColor(share) {
-  let k = 1;
-  while (k < HEAT_STOPS.length - 1 && HEAT_STOPS[k][0] < share) k++;
-  const [from, low] = HEAT_STOPS[k - 1], [to, high] = HEAT_STOPS[k];
-  const mix = Math.min(1, Math.max(0, (share - from) / (to - from)));
-  const channels = low.map((value, index) => Math.round(value + (high[index] - value) * mix));
-  return `rgba(${channels.join(', ')}, ${(.62 + .38 * Math.min(1, share / .4)).toFixed(2)})`;
-}
-const HEAT_COLORS = Array.from({length: HEAT_BANDS}, (_, band) => heatColor((band + .5) / HEAT_BANDS));
-let heatLayer = null;                            // the heat alone, to lay it twice: as a halo, then sharp
-function bytes(text) {
-  const binary = atob(text), data = new Uint8Array(binary.length);
-  for (let k = 0; k < binary.length; k++) data[k] = binary.charCodeAt(k);
-  return data;
-}
-async function loadHeat() {
-  if (heatRequest || performance.now() < nextHeatPoll || document.hidden) return;
-  const request = heatRequest = {};
-  nextHeatPoll = performance.now() + 2000;
-  try {
-    const response = await fetch('/api/heatmap', {signal: AbortSignal.timeout(3500)});
-    if (!response.ok) throw new Error();
-    const data = await response.json();
-    if (heatRequest !== request || data.scene !== scene) return;
-    for (const robot of Object.values(data.robots)) {
-      if (!robot.heat) continue;
-      robot.heat.levels = bytes(robot.heat.levels);
-      robot.heat.heights = bytes(robot.heat.heights);
-    }
-    heat = data; heatMerged = null;
-    const times = Object.values(data.robots).filter(robot => robot.heat).map(robot => robot.heat.time_s);
-    $('heat-note').textContent = times.length
-      ? `Une zone laissée de côté est à 63 % de chaleur après ${duration(Math.min(...times))}` : 'En attente du LiDAR';
-  } catch {
-    if (heatRequest === request) $('heat-note').textContent = 'Données indisponibles';
-  } finally {
-    if (heatRequest === request) heatRequest = null;
-    requestDraw();
-  }
-}
-
-function duration(seconds) {
-  return seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 6) / 10} min`.replace('.', ',');
-}
-
-// One picture for all the robots shown. Where several looked, the coldest counts: a place
-// one of them has just seen needs no look, however long ago the others saw it.
-function coldest(pictures) {
-  if (pictures.length === 1) return pictures[0];
-  const i0 = Math.min(...pictures.map(p => p.i0)), j0 = Math.min(...pictures.map(p => p.j0));
-  const columns = Math.max(...pictures.map(p => p.i0 + p.width)) - i0;
-  const rows = Math.max(...pictures.map(p => p.j0 + p.height)) - j0;
-  const z0 = Math.min(...pictures.map(p => p.z0)), step = pictures[0].z_step_m;
-  const levels = new Uint8Array(columns * rows), heights = new Uint8Array(columns * rows);
-  for (const p of pictures) {
-    const lift = Math.round((p.z0 - z0) / step);
-    for (let b = 0; b < p.height; b++) for (let a = 0; a < p.width; a++) {
-      const level = p.levels[b * p.width + a];
-      if (!level) continue;
-      const k = (b + p.j0 - j0) * columns + a + p.i0 - i0;
-      if (levels[k] && levels[k] <= level) continue;
-      levels[k] = level;
-      heights[k] = Math.min(255, p.heights[b * p.width + a] + lift);
-    }
-  }
-  return {i0, j0, width: columns, height: rows, z0, z_step_m: step, levels, heights};
-}
-
-// A dashed circle on the ground, `radius` metres around (x, y) at height z.
-function groundCircle(x, y, z, radius, axes) {
-  ctx.beginPath();
-  for (let step = 0; step <= 96; step++) {
-    const angle = step * Math.PI / 48;
-    const point = project([x + radius * Math.cos(angle), y + radius * Math.sin(angle), z], axes);
-    if (step) ctx.lineTo(...point); else ctx.moveTo(...point);
-  }
-  ctx.stroke();
-}
-
-// The cells of one robot's heat, as one outline per colour band. The view has no
-// perspective: a cell is the same parallelogram everywhere, moved by its indices and height.
-function heatOutlines(picture, size, axes, outlines) {
-  const [x0, y0] = project([0, 0, 0], axes);
-  const [ix, iy] = project([size, 0, 0], axes), [jx, jy] = project([0, size, 0], axes);
-  const [zx, zy] = project([0, 0, 1], axes);
-  const ax = ix - x0, ay = iy - y0, bx = jx - x0, by = jy - y0, cx = zx - x0, cy = zy - y0;
-  const {i0, j0, width: columns, height: rows, z0, z_step_m: step, levels, heights} = picture;
-  for (let b = 0; b < rows; b++) for (let a = 0; a < columns; a++) {
-    const level = levels[b * columns + a];
-    if (!level) continue;
-    const z = z0 + heights[b * columns + a] * step;
-    const x = x0 + (i0 + a) * ax + (j0 + b) * bx + z * cx, y = y0 + (i0 + a) * ay + (j0 + b) * by + z * cy;
-    if (x < -40 || y < -40 || x > width + 40 || y > height + 40) continue;
-    const outline = outlines[Math.min(HEAT_BANDS - 1, Math.floor((level - 1) * HEAT_BANDS / 255))];
-    outline.moveTo(x, y); outline.lineTo(x + ax, y + ay);
-    outline.lineTo(x + ax + bx, y + ay + by); outline.lineTo(x + bx, y + by);
-    outline.closePath();
-  }
-}
-
-function drawHeat(visible) {
-  if (!heat) return;
-  const included = visible.filter(robot => heat.robots[robot.id]?.epoch === robot.epoch);
-  const axes = basis();
-  if (!heatLayer) heatLayer = document.createElement('canvas');
-  if (heatLayer.width !== canvas.width || heatLayer.height !== canvas.height) {
-    heatLayer.width = canvas.width; heatLayer.height = canvas.height;
-  }
-  const layer = heatLayer.getContext('2d');
-  layer.clearRect(0, 0, heatLayer.width, heatLayer.height);
-  const outlines = Array.from({length: HEAT_BANDS}, () => new Path2D());
-  const pictures = included.map(robot => heat.robots[robot.id].heat).filter(Boolean);
-  const key = included.map(robot => `${robot.id}:${robot.epoch}`).join(' ');
-  if (pictures.length && heatMerged?.key !== key) heatMerged = {key, picture: coldest(pictures)};
-  if (pictures.length) heatOutlines(heatMerged.picture, heat.cell_m, axes, outlines);
-  outlines.forEach((outline, band) => { layer.fillStyle = HEAT_COLORS[band]; layer.fill(outline); });
-  ctx.save();
-  if ('filter' in ctx) {                         // the halo; a browser without it shows the heat sharp only
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.filter = `blur(${Math.max(3, Math.min(14, zoom * heat.cell_m * .8)).toFixed(1)}px)`;
-    ctx.globalAlpha = .55;
-    ctx.drawImage(heatLayer, 0, 0, width, height);
-    ctx.filter = 'none';
-  }
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = 1;
-  ctx.drawImage(heatLayer, 0, 0, width, height);
-  // Around each lidar: how far a look counts, and (inner circle) where its lowest ring
-  // reaches the floor: closer, it sees what stands on the floor, not the floor.
-  ctx.lineWidth = 1.5; ctx.setLineDash([7, 6]);
-  ctx.strokeStyle = HEAT_FIELD;
-  for (const robot of included) {
-    const field = heat.robots[robot.id].field;
-    if (!field) continue;
-    if (field.inner_m) groundCircle(field.x, field.y, field.z, field.inner_m, axes);
-    if (field.outer_m) groundCircle(field.x, field.y, field.z, field.outer_m, axes);
-  }
-  ctx.restore();
-}
-
 function path(robot) {
   const trail = robot.trail;
   if (!trail || trail.length < 2) return;
@@ -520,7 +370,10 @@ function roster() {
 // The scene says which ground the team knows and which is still to identify, and how
 // much each part of it matters (server: exploration/sectors.py). The same numbers the
 // robots decide on are drawn here: the hotter the ground, the sooner a robot goes there.
-const sectorsOf = () => mission?.sectors || null;
+// A scene that names no area still has the heat map of its ground (`implicit`), and
+// nothing else: no outline, no list.
+const heatOf = () => mission?.sectors || null;
+const sectorsOf = () => { const sectors = heatOf(); return sectors && !sectors.implicit ? sectors : null; };
 const ALLY = '#3ddc97';
 const LEVELS = [[3, 'critique'], [2, 'haute'], [0, 'normale']];
 const levelName = priority => LEVELS.find(([least]) => priority >= least)[1];
@@ -537,6 +390,18 @@ const heatInk = (priority, alpha = 1) => {
   const [r, g, b] = heatColor(Math.min(1, priority / (sectorsOf()?.most || 3)));
   return `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${alpha})`;
 };
+// The ground itself: blue where a robot is looking (safe), through violet to red where
+// nobody has looked, or not for long. Importance 1 is plain ground never looked at; a
+// key area goes on to orange and yellow.
+const GROUND_STOPS = [[0, [38, 112, 236, .36]], [.45, [122, 86, 222, .42]], [.75, [206, 62, 150, .5]],
+                      [1, [255, 77, 94, .58]], [2, [255, 150, 60, .66]], [3, [255, 226, 120, .72]]];
+function groundColor(importance) {
+  for (let k = 1; k < GROUND_STOPS.length; k++) if (importance <= GROUND_STOPS[k][0]) {
+    const [t0, a] = GROUND_STOPS[k - 1], [t1, b] = GROUND_STOPS[k], f = (importance - t0) / (t1 - t0);
+    return a.map((v, i) => v + (b[i] - v) * f);
+  }
+  return GROUND_STOPS[GROUND_STOPS.length - 1][1];
+}
 function outline(area, level) {
   if (area.rect) {
     const [x0, y0, x1, y1] = area.rect;
@@ -554,7 +419,7 @@ function sectorCorners() {
   return [[x0, y0, sectors.level], [x1, y0, sectors.level], [x1, y1, sectors.level], [x0, y1, sectors.level]];
 }
 async function loadImportance() {
-  const sectors = sectorsOf();
+  const sectors = heatOf();
   if (!sectors) { heat = null; return; }
   if (heatLoading || heat?.version === sectors.version) return;
   heatLoading = true;
@@ -567,7 +432,8 @@ async function loadImportance() {
       const image = raster.getContext('2d').createImageData(columns, rows), px = image.data;
       for (let i = 0; i < bytes.length; i++) {
         if (!bytes[i]) continue;
-        const [r, g, b, a] = heatColor(bytes[i] / 255);
+        // 1: a robot is looking; 255: the highest priority, not looked at
+        const [r, g, b, a] = groundColor((bytes[i] - 1) / 254 * sectors.most);
         px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a * 255;
       }
       raster.getContext('2d').putImageData(image, 0, 0);
@@ -593,12 +459,13 @@ function areaLabel(area) {
   return area.done ? `✓ ${area.name} · identifié` : `${area.name} · ${levelName(area.priority)} · ${share}`;
 }
 function sectorLayer(now) {
+  // The heat map belongs to the exploration view: elsewhere it would hide the cloud.
+  if (heatOf() && mode === 'explore') drawHeat(heatOf().level);
   const sectors = sectorsOf();
   if (!sectors) return;
   const level = sectors.level;
   const trace = points => { ctx.beginPath(); points.forEach((point, i) => { const p = project(point); i ? ctx.lineTo(...p) : ctx.moveTo(...p); }); };
   ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-  drawHeat(level);
   // The areas: the known one in the green of our own, the one to identify in red.
   for (const area of sectors.areas) {
     const points = outline(area, level);
@@ -671,7 +538,8 @@ function sectorLabels() {
 function priorities() {
   const panel = $('sectors'), sectors = sectorsOf();
   panel.hidden = !sectors || Boolean(watch);
-  $('legend-importance').hidden = !sectors;
+  $('legend-importance').hidden = !heatOf() || mode !== 'explore';
+  $('legend-importance').classList.toggle('plain', !sectors);
   if (!sectors) { panel.dataset.key = ''; return; }
   const heading = area => robots.filter(r => taskOf(r)?.toward === area.name);
   const keys = sectors.areas.filter(area => area.kind === 'key')
@@ -1041,15 +909,12 @@ function draw() {
   const view = options(), list = layers(visible), grounds = terrains(visible);
   if (!renderer?.draw(list, view, grounds)) software(list, view, grounds);
   const now = performance.now();
-  if (mode === 'heatmap') drawHeat(visible);
-  else {
-    sectorLayer(now);
-    for (const robot of visible) path(robot);
-    perimeter(now);
-    tasks(now);
-    // With a watch, each person is drawn once, as the contact the fleet agreed on.
-    if (watch) contacts(now); else for (const robot of visible) objects(robot, now);
-  }
+  sectorLayer(now);
+  for (const robot of visible) path(robot);
+  perimeter(now);
+  tasks(now);
+  // With a watch, each person is drawn once, as the contact the fleet agreed on.
+  if (watch) contacts(now); else for (const robot of visible) objects(robot, now);
   for (const robot of visible) marker(robot, visible.length > 1);
   if (mode !== 'passages') sectorLabels();
   explored();
@@ -1062,7 +927,6 @@ function draw() {
   $('semantic-legend').hidden = mode !== 'semantic';
   $('legend-explore').hidden = mode !== 'explore';
   $('legend-rgb').hidden = mode !== 'rgb';
-  $('legend-heatmap').hidden = mode !== 'heatmap';
   if (mode === 'rgb') {
     const painted = visible.reduce((sum, r) => sum + (r.rgbData?.length || 0) / 4, 0);
     const watching = visible.some(r => r.camera?.live);
@@ -1352,7 +1216,6 @@ function cards() {
 }
 function refresh() {
   for (const button of document.querySelectorAll('[data-mode]')) button.classList.toggle('on', button.dataset.mode === mode);
-  document.querySelector('[data-mode=heatmap]').setAttribute('aria-pressed', String(mode === 'heatmap'));
   for (const button of document.querySelectorAll('[data-class]')) {
     const on = !hidden.has(Number(button.dataset.class));
     button.classList.toggle('on', on); button.setAttribute('aria-pressed', String(on));
@@ -1477,7 +1340,6 @@ async function loadMap(robot) {
 // The server changed scene: nothing of the previous one may stay on the page.
 function forget() {
   cancelSemantic();
-  heat = heatRequest = null; nextHeatPoll = 0;
   store.clear(); muted.clear(); robots = []; focus = null; selected = null;
   $('robots').replaceChildren();
   mission = null; missionRows = null; missionMesh = null; missionVersion = 0; watch = null; heat = null;
@@ -1496,7 +1358,7 @@ async function poll() {
     assistantOn = state.viewer?.assistant !== false;
     sceneList = state.scenes || [];
     if (scene !== null && state.scene !== scene) forget();     // other robots, another world: start clean
-    if (state.scene !== scene) { scene = state.scene; mode = scene === 'demo' || state.exploration?.sectors ? 'explore' : 'classes'; }
+    if (state.scene !== scene) { scene = state.scene; mode = scene === 'demo' || (state.exploration?.sectors && !state.exploration.sectors.implicit) ? 'explore' : 'classes'; }
     watch = state.watch || null;
     robots = state.robots.map(status => {
       let robot = store.get(status.id);
@@ -1512,7 +1374,6 @@ async function poll() {
       return Object.assign(robot, status);
     });
     connected = true;
-    if (mode === 'heatmap') loadHeat();
     for (const robot of robots) loadMap(robot);
     loadMission(); loadImportance();
     await Promise.all(robots.filter(r => r.version !== r.scanVersion).map(r => loadCloud(r, 'scan')));
@@ -1534,11 +1395,6 @@ $('fit').onclick = () => { focus = null; refresh(); fit(); };
 function setMode(next) {
   if (mode === 'semantic' && next !== mode) cancelSemantic();
   mode = next;
-  if (mode === 'heatmap') {
-    if (!heat) $('heat-note').textContent = 'Chargement…';
-    loadHeat();
-  }
-  else { heat = heatRequest = null; nextHeatPoll = 0; }
   pollSemantic();
   if (mode === 'explore' && missionRows && !missionMesh) missionMesh = terrainMesh(missionRows, mission?.cell || .25, true);
   refresh();

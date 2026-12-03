@@ -40,7 +40,6 @@ from assistant.openai_client import OpenAIError
 from exploration.explore import Explorer
 from surveillance.watch import Watch
 from viewer.light import SEMANTIC_POINTS_MOST, STEP_M, pack_counts, packed_headers, thin_cloud
-from viewer.heatmap import CELL_M
 from viewer import shared_map
 from viewer.stream_worker import RobotWorker, ground_pool, calculate_ground
 
@@ -212,11 +211,6 @@ class Handler(BaseHTTPRequestHandler):
                                    viewer=dict(local=self.may_command(), light=spectator,
                                                assistant=ASSISTANT_ON), scene=scene,
                                    scenes=SCENE_LIST),
-                              allow_nan=False).encode()
-            content_type = 'application/json; charset=utf-8'
-        elif path == '/api/heatmap':
-            data = json.dumps(dict(scene=scene, cell_m=CELL_M,
-                                   robots={rid: worker.heat_snapshot() for rid, worker in WORKERS.items()}),
                               allow_nan=False).encode()
             content_type = 'application/json; charset=utf-8'
         elif path.startswith('/api/shared/'):

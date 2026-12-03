@@ -4,6 +4,7 @@ import math
 import unittest
 import numpy as np
 from exploration import explore
+from exploration.sectors import Sectors
 from perception.terrain_ground import terrain_ground
 from sources import demo_source, synthetic_lidar as L
 from surveillance.watch import Contacts, bearing
@@ -153,7 +154,7 @@ class CampTests(unittest.TestCase):
 
 
 class RoundTests(unittest.TestCase):
-    def test_idle_robots_go_where_nobody_looked_and_spread_out(self):
+    def test_idle_robots_go_back_to_what_has_warmed_up_and_spread_out(self):
         index = np.arange(-120, 120)
         ix, iy = (a.ravel() for a in np.meshgrid(index, index))
         rows = np.column_stack((ix, iy, 0*ix, np.full(len(ix), 5.0), 0*ix, np.full(len(ix), np.nan))).astype(np.float32)
@@ -166,21 +167,31 @@ class RoundTests(unittest.TestCase):
         explorer = explore.Explorer.__new__(explore.Explorer)       # the planner alone: no thread, no robot
         explorer.proxies, explorer.ordered, explorer.placed = {}, set(), {}    # no robot driven elsewhere
         explorer.doubted = {}                                   # no map received from another Optimus
-        explorer.config, explorer.origin, explorer.sweep = config, (0.0, 0.0), None
+        explorer.config, explorer.origin, explorer.put_off = config, (0.0, 0.0), []
+        explorer.sectors = Sectors.around(explorer.origin, config['radius_m'])
         searches = []
         for pose in poses.values():
             dist, parent = explore.dijkstra(grid.cost, grid.index(*pose[:2]))
             searches.append(dict(task=Stub(), dist=dist, parent=parent))
-        rounds = explorer.rounds(searches, {}, grid, poses, now=1000.0)
+        # The whole ground has just been seen: nowhere to go back to.
+        explorer.sectors.update(grid, 1000.0, poses.values())
+        self.assertEqual(explorer.rounds(searches, {}, grid, poses, now=1000.0), {})
+        # Five minutes later the robots have not moved: what they do not look at has warmed up.
+        explorer.sectors.update(grid, 1300.0, poses.values())
+        rounds = explorer.rounds(searches, {}, grid, poses, now=1300.0)
         self.assertEqual(sorted(rounds), [0, 1])
         goals = [grid.world(*rounds[r][1]) for r in (0, 1)]
+        look_m = explorer.sectors.config['look_m']
         for (x, y), pose in zip(goals, poses.values()):
-            self.assertLessEqual(math.hypot(x, y), 25.5)                             # inside the area
-            self.assertGreaterEqual(math.hypot(x-pose[0], y-pose[1]), 12.0)          # not where a robot already is
-        self.assertGreater(math.dist(*goals), 12.0)                                  # each its own way
-        # Squares the robots stand next to have just been looked at.
-        centres, looked = explorer.sweep
-        self.assertTrue((looked[np.hypot(centres[:, 0], centres[:, 1]) < 9] == 1000.0).all())
+            self.assertLessEqual(max(abs(x), abs(y)), 25.0)                          # inside the area
+            self.assertGreaterEqual(math.hypot(x-pose[0], y-pose[1]), look_m-1.0)    # not what a robot looks at
+        self.assertGreater(math.dist(*goals), look_m)                                # each its own way
+        # A place that could not be reached is left alone for a while, and what is next to it.
+        explorer.put_off.append((*goals[0], 1300.0+config['revisit_retry_s']))
+        again = explorer.rounds(searches, {}, grid, poses, now=1300.0)
+        self.assertGreater(math.dist(grid.world(*again[0][1]), goals[0]), explore.PUT_OFF_M)
+        later = explorer.rounds(searches, {}, grid, poses, now=1300.0+config['revisit_retry_s']+1)
+        self.assertEqual(later[0][1], rounds[0][1])
 
 
 if __name__ == '__main__':

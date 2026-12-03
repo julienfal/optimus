@@ -58,8 +58,9 @@ dans `robots.json`), **IRL**, **Démo 1**, **Démo 2** et **Démo 3**.
 
 **Démo 3** : à gauche la zone alliée, que l'équipe connaît (sa carte est là dès le
 départ, en vert) ; à droite, au-delà de la ligne de front, la zone non identifiée.
-Le terrain encore à identifier est coloré selon son importance, de l'ambre au
-rouge : plus c'est rouge, plus tôt un robot y va. Quatre points clés y sont
+Le terrain est teinté selon son importance : rouge là où aucun robot n'a regardé
+(jusqu'au jaune pour un point clé), bleu là où un robot regarde, et de nouveau vers
+le rouge à mesure que le temps passe sans regard. Quatre points clés y sont
 cerclés — les deux portes du mur, le carrefour, le dépôt — et listés à droite avec
 leur avancement ; ils passent au vert une fois identifiés. Détail :
 [exploration/README.md](exploration/README.md), « Secteurs ».
@@ -161,8 +162,6 @@ Par robot, l'essentiel :
 | `ground_max_rise_deg`, `ground_rise_margin_m` | robot sur un sol construit (hall, parking) : n'est « sol » que ce qui reste à moins de `ground_rise_margin_m` (0,06 m) du plan sous le robot, plus ce qu'une inclinaison de `ground_max_rise_deg` (0,5°) ajoute avec la distance. Sans ces réglages, un objet vu là où le lidar ne voit pas le sol (avant 2,8 m, entre deux nappes, au-delà de 14 m) est pris pour une butte, et la carte se couvre de fausses pentes. Le prix : une rampe plus raide que cette inclinaison devient un obstacle ; sur un site à rampes ou en terrain naturel, monter `ground_max_rise_deg` ou retirer les deux réglages |
 | `ground_floor_band_m` | un point à moins de cette distance (0,15 m) du sol trouvé reste « sol » même au pied d'un objet : dans un hall, chaque nappe au sol finit contre un mur ou un meuble, et un quart du vrai sol était écarté |
 | `drop_max_fall_deg`, `drop_margin_m` | robot sur un sol de niveau : repère **où le sol manque** (escalier qui descend, bord de quai, fosse), `perception/floor_watch.py`. Le sol est le plan sous le robot, autorisé à descendre de `drop_max_fall_deg` (3° pour le Patrol) ; un retour plus de `drop_margin_m` (0,20 m) sous ce plan a traversé le sol. Sans `drop_max_fall_deg` (dehors, où le terrain descend vraiment), rien n'est surveillé. Demande `sensor_height_m` |
-| `lowest_ring_deg` | angle de l'anneau le plus bas du lidar (−15 pour un VLP-16) : le cercle intérieur de la vue *Heat map* (plus près, le lidar ne voit pas le sol) |
-| `heat_time_s`, `heat_range_m` | vue *Heat map* (où retourner voir) : constante de temps du réchauffement d'une zone qui n'est plus regardée (120 s : 63 % de chaleur après ce temps), et distance jusqu'à laquelle un regard du lidar compte (10 m) |
 | `body` | le gabarit du modèle de robot dans `bodies.json` (`hunter_2`, `scout_2`, `unitree_a2`) : le robot en reçoit toutes les clés, celles écrites dans son entrée passent devant |
 | `robot_radius_m`, `body_radius_m`, `safety_m`, `width_m` | taille du robot pour la carte : cercle autour de lui, cercles d'un robot voiture, distance gardée aux obstacles au-delà, largeur (couloir des contrôles en direct). À défaut, ceux de `exploration` |
 | `max_step_m`, `height_m`, `max_slope_deg` | ce que le robot franchit (il roule ou marche sur ce qui est plus bas), ce sous quoi il passe (ce qui pend plus haut), la pente qu'il monte. Voir « Gabarits » ci-dessous |

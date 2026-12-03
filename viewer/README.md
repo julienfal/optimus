@@ -35,9 +35,8 @@ nouvelle démarre.
 | `GET /api/cloud/<id>/rgb` | Carte aux couleurs de la caméra : N × 4 float32 (x, y, z, couleur). Machine du site seulement |
 | `POST /api/semantic` | `{"robot": id, "since": instant du dernier masque reçu}` : une inférence au plus. Réponse : un en-tête JSON (masque en PNG, légende, classes présentes, état) long de `X-Metadata-Bytes` octets, puis le nuage classé — voir « Visualisation sémantique » |
 | `GET /api/explore/map` | Carte de traversabilité : N × 4 float32 (indice x, indice y, hauteur, classe). La carte commune, et autour de chaque robot sa propre vue (`local_radius_m` dans `/api/state`, cercle pointillé sur la page) |
-| `GET /api/explore/importance` | Scènes à secteurs : importance du terrain encore à identifier, un octet par carré (255 : la priorité la plus haute), rangée après rangée depuis le sud. Origine, taille du carré, forme et version dans `exploration.sectors` de `/api/state`, avec les zones, leur avancement et la ligne de front |
+| `GET /api/explore/importance` | La carte de chaleur du terrain ([exploration/README.md](../exploration/README.md), « Secteurs ») : un octet par carré, rangée après rangée depuis le sud. 0 : rien à montrer ; 1 : un robot regarde ce sol ; jusqu'à 255 : la priorité la plus haute, jamais regardée. Une nouvelle version toutes les 2 s au plus tant que le sol se réchauffe. Origine, taille du carré, forme et version dans `exploration.sectors` de `/api/state`, avec les zones, leur avancement et la ligne de front |
 | `GET /api/shared/<id>` | La carte d'un robot pour un autre Optimus qui la fusionne avec d'autres ([sources/README.md](../sources/README.md), « Carte commune ») : un en-tête JSON (pose, trace, sol absent, `task` — ce que fait le robot, `busy` s'il peut bouger —, `placed` — faux tant qu'il n'est pas posé dans le repère commun : aucune colonne n'est alors envoyée —, `moved` — nombre de fois où sa carte entière a été déplacée ici : une copie faite avant ne vaut plus —, `latest`, `epoch` ; sa longueur dans `X-Metadata-Bytes`) puis les colonnes d'élévation en float32, champ après champ. `?since=<latest reçu>&epoch=<epoch reçu>` : seulement les colonnes regardées depuis |
-| `GET /api/heatmap` | Où retourner voir : la chaleur de chaque case de 25 cm autour de chaque robot, dans le repère de sa carte (`viewer/heatmap.py`). Une case que son LiDAR vient de voir est froide, puis elle se réchauffe : 1 − exp(−âge / `time_s`) ; une case jamais vue est au plus chaud. Le JSON fournit la scène, la taille de case et, pour chaque robot, son époque, `field` (`x`, `y`, `z` du sol sous le capteur, `inner_m` : où son anneau le plus bas touche le sol, `outer_m` : la portée d'un regard) et `heat` (`null` avant le premier scan) : `time_s`, `range_m` et une image `width` × `height` dont la case (`i0`+a, `j0`+b) est l'octet b·`width`+a de `levels` (0 rien à montrer, 1 vue à l'instant … 255 pleine chaleur ou jamais vue) et de `heights` (hauteur, en pas de `z_step_m` au-dessus de `z0`), tous deux en base64 |
 | `POST /api/explore` | `{"action": "start" \| "stop" \| "reset"}` ; `{"action": "goto", "robot": id, "x": m, "y": m}` envoie un robot à un point du repère commun ; `{"action": "release", "robot": id}` annule cet ordre ; `{"action": "explore" \| "park", "robot": id}` : ce robot seul explore, ou s'arrête où il est. Pour un robot `remote` à `"command": true`, l'ordre est passé à l'Optimus qui le conduit. Dans la réponse et dans `/api/state`, `driving` dit qu'au moins un robot peut bouger (un robot arrêté à la main ne compte pas) |
 | `POST /api/scene` | `{"scene": "live" \| "irl" \| "demo" \| "camp" \| "front"}` |
 | `GET /api/assistant` | Réglages de l'assistant ([assistant/](../assistant/README.md)) : modèles, voix, `configured`, `key_hint` — jamais la clé |
@@ -192,36 +191,15 @@ une modification.
   noir), *RGB* (les points aux couleurs de la caméra, machine du site seulement),
   *Visualisation sémantique* (le masque de la caméra et les points à la couleur de
   leur classe ; onglet absent pour un spectateur), *Robots* (une couleur par robot).
-- **Heat map.** Le bouton *Heat map* montre **où retourner voir**, vu de dessus : en
-  bleu ce qui est sûr, en rouge ce qui ne l'est pas. Une case de 25 cm que le LiDAR d'un
-  robot vient de voir est bleue ; laissée de côté, elle se réchauffe avec une constante
-  de temps (`heat_time_s` du robot, 120 s par défaut : chaleur = 1 − exp(−âge / temps),
-  soit 63 % après ce temps, 95 % après trois fois ce temps) et passe par le violet
-  jusqu'au rouge ; ce qui n'a jamais été vu est rouge d'emblée. Les zones rouges sont
-  donc les zones inconnues et celles qu'aucun robot n'a inspectées depuis longtemps.
-  - *Vu* veut dire, à moins de `heat_range_m` du LiDAR (10 m par défaut : plus loin ses
-    anneaux sont trop espacés pour parler d'inspection, même quand un mur répond) : les
-    cases qui ont renvoyé un retour (le sol, et ce qui est posé dessus jusqu'à 2,5 m) et
-    celles que ses rayons ont survolées, entre lui et le retour le plus lointain de
-    chaque direction. Derrière ce qui arrête les rayons (un mur, un pilier, une
-    personne), rien n'est vu : cela continue de se réchauffer.
-  - *Jamais vu* couvre le liseré d'un mètre autour de ce qui a été vu (derrière les
-    murs, au-delà des portes, au-delà de la portée) et les poches entourées de cases
-    vues, quelle que soit leur taille.
-  - Là où plusieurs robots visibles ont regardé, la plus froide des chaleurs compte : un
-    endroit qu'un robot vient de voir n'a pas besoin d'un regard.
-  - Les âges sont comptés sur l'horloge monotone du programme : une mise à l'heure de
-    l'ordinateur ne réchauffe ni ne refroidit rien. Un scan sur cinq est pris. La carte
-    de chaleur repart de zéro quand la carte du robot est réinitialisée ou recalée.
-  - Les deux cercles en pointillé autour de chaque LiDAR : la portée d'un regard, et à
-    l'intérieur l'endroit où son anneau le plus bas touche le sol (`sensor_height_m` et
-    `lowest_ring_deg` ; 2,76 m pour le Patrol) : plus près, il voit ce qui est posé sur
-    le sol, pas le sol.
-  Un robot reçu d'un autre Optimus (`"source": "remote"`) n'a pas de carte de chaleur
-  ici : elle se lit sur la page de son propre Optimus. Jusqu'au 3 déc. 2026 cette vue
-  comptait les retours du LiDAR depuis le début de la carte (les couloirs clairs
-  étaient ceux où le robot était passé, l'inverse de là où aller) ; avant, elle
-  s'appelait *Passages*.
+- **Carte de chaleur.** Dans la vue *Exploration*, le sol est teinté selon son
+  **importance** (`exploration/sectors.py`, les nombres sur lesquels les robots
+  décident) : bleu là où un robot regarde (sûr), puis violet et rouge à mesure que le
+  temps passe sans qu'un robot y regarde (63 % après `warm_s`, 120 s), rouge d'emblée là
+  où aucun n'a regardé ; un point clé jamais regardé va jusqu'à l'orange et au jaune.
+  Les murs et le mobilier ne sont pas teintés. Toute scène l'a : sans `"sectors"`, c'est
+  le terrain autour du départ, et l'inconnu n'est montré qu'à 3 m de ce qui a été vu.
+  Jusqu'au 3 déc. 2026 un bouton *Heat map* montrait une autre carte, tenue par robot à
+  partir de ses scans (`viewer/heatmap.py`, retiré) ; avant, il s'appelait *Passages*.
 - **Caméra de la vue.** Elle suit la carte qui grandit tant qu'on ne l'a pas
   déplacée ; le bouton Recentrer (touche F) relance ce suivi.
 - **Tâches.** Le trajet de chaque robot est en pointillés animés à sa couleur, son

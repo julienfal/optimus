@@ -1,7 +1,8 @@
 """Sectors (exploration/sectors.py): the ground the team knows, the ground still to
 identify, and the key areas that matter most. What is known is not explored; the robots
 go first to what matters most; an area that has been seen stops drawing them; and the
-world of the Démo 3 (sources/demo_source.py, "front") is the one its scene file describes."""
+world of the Démo 3 (sources/demo_source.py, "front") is the one its scene file describes.
+Ground that was seen warms up again while no robot looks at it (WarmTests)."""
 import json
 import math
 import unittest
@@ -13,7 +14,7 @@ from exploration import explore
 from exploration.sectors import Sectors
 from sources import demo_source
 
-CONFIG = dict(front=[[0, -20], [0, 20]], areas=[
+CONFIG = dict(front=[[0, -20], [0, 20]], warm_s=0, areas=[
     dict(id='base', name='Zone alliée', kind='known', rect=[-20, -20, 0, 20]),
     dict(id='east', name='Zone non identifiée', kind='unknown', rect=[0, -20, 60, 20], priority=1),
     dict(id='gate', name='Porte', kind='key', circle=[30, 10, 5], priority=3, why='seul passage'),
@@ -22,6 +23,10 @@ CONFIG = dict(front=[[0, -20], [0, 20]], areas=[
 
 def at(sectors, table, x, y):
     return float(table[int(math.floor((y-sectors.y0)/sectors.cell)), int(math.floor((x-sectors.x0)/sectors.cell))])
+
+
+# One area to identify, and ground that is back at 63 % of its importance after 100 s.
+PLAIN = dict(warm_s=100, areas=[dict(id='all', kind='unknown', rect=[-20, -20, 60, 20])])
 
 
 class Seen:
@@ -40,6 +45,13 @@ class Seen:
 
     def index(self, x, y):
         return int(math.floor(y/self.cell))-self.y0, int(math.floor(x/self.cell))-self.x0
+
+    def block(self, x0, x1, y0=-math.inf, y1=math.inf):
+        """Something stands on the ground from x0 to x1 and y0 to y1."""
+        xs = (np.arange(self.shape[1])+self.x0+0.5)*self.cell
+        ys = (np.arange(self.shape[0])+self.y0+0.5)*self.cell
+        self.obstacle |= ((xs >= x0) & (xs < x1))[None, :] & ((ys >= y0) & (ys < y1))[:, None]
+        return self
 
 
 class Importance(unittest.TestCase):
@@ -122,6 +134,88 @@ class Importance(unittest.TestCase):
             Sectors(dict(areas=[dict(id='a', kind='ours', rect=[0, 0, 1, 1])]))
         with self.assertRaises(ValueError):
             Sectors(dict(areas=[dict(id='a', rect=[0, 0, 1, 1]), dict(id='a', rect=[1, 0, 2, 1])]))
+
+
+class WarmTests(unittest.TestCase):
+    def test_ground_warms_up_again_once_no_robot_looks_at_it(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30)
+        sectors.update(grid, 0.0, [(10.0, 0.0)])
+        self.assertEqual(at(sectors, sectors.heat, 12.5, 0.5), 0.0)        # just seen
+        self.assertEqual(at(sectors, sectors.heat, 40.5, 0.5), 1.0)        # never seen
+        sectors.update(grid, 100.0, [(10.0, 0.0)])                         # the robot has not moved for 100 s
+        self.assertEqual(at(sectors, sectors.heat, 12.5, 0.5), 0.0)        # it is looking at this
+        self.assertAlmostEqual(at(sectors, sectors.heat, 25.5, 0.5), 1-math.exp(-1), places=3)   # 15 m away
+        self.assertEqual(at(sectors, sectors.heat, 40.5, 0.5), 1.0)
+        sectors.update(grid, 1000.0, [])                                   # it has left
+        self.assertGreater(at(sectors, sectors.heat, 12.5, 0.5), 0.99)
+
+    def test_a_look_stops_at_what_stands_in_the_way(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30).block(15, 15.5)      # a wall across, 5 m from the robot
+        sectors.update(grid, 0.0, [(10.0, 0.0)])
+        sectors.update(grid, 100.0, [(10.0, 0.0)])
+        self.assertEqual(at(sectors, sectors.heat, 13.5, 0.5), 0.0)        # on its side of the wall
+        self.assertGreater(at(sectors, sectors.heat, 17.5, 0.5), 0.6)      # behind it, though 7.5 m away
+        self.assertEqual(at(sectors, sectors.heat, 5.5, 3.5), 0.0)         # behind the robot: it looks all around
+
+    def test_a_robot_sees_past_what_touches_it(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30).block(10.25, 10.5, -0.5, 0.5)   # somebody next to it
+        sectors.update(grid, 0.0, [(10.0, 0.0)])
+        sectors.update(grid, 100.0, [(10.0, 0.0)])
+        self.assertEqual(at(sectors, sectors.heat, 14.5, 0.5), 0.0)
+
+    def test_only_ground_warms_up(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30).block(20, 24, -2, 2)  # shelves, 4 m by 4 m
+        sectors.update(grid, 0.0, [])
+        sectors.update(grid, 1000.0, [])
+        self.assertEqual(at(sectors, sectors.heat, 22.5, 0.5), 0.0)        # nothing there to go back for
+        self.assertGreater(at(sectors, sectors.heat, 22.5, 6.5), 0.99)
+
+    def test_seen_once_is_seen_for_good_without_a_time_constant(self):
+        sectors, grid = Sectors(dict(PLAIN, warm_s=0)), Seen(east=30)
+        sectors.update(grid, 0.0, [])
+        sectors.update(grid, 1e6, [])
+        self.assertEqual(at(sectors, sectors.heat, 12.5, 0.5), 0.0)
+        self.assertFalse(sectors.revisit()[0].any())
+
+    def test_where_to_go_back(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30)
+        sectors.update(grid, 0.0, [])
+        sectors.update(grid, 1000.0, [(10.0, 0.0)])
+        again, pull = sectors.revisit()
+        self.assertEqual(at(sectors, again, 12.5, 0.5), 0.0)               # being looked at
+        self.assertGreater(at(sectors, again, 25.5, 0.5), 0.99)            # warmed up
+        self.assertEqual(at(sectors, again, 40.5, 0.5), 0.0)               # never seen: for the exploration
+        # Warm ground all around is worth more than the edge of it.
+        self.assertGreater(at(sectors, pull, 25.5, 12.5), at(sectors, pull, 21.5, 0.5))
+
+    def test_the_page_is_told_now_and_then(self):
+        sectors, grid = Sectors(PLAIN), Seen(east=30)
+        sectors.update(grid, 0.0, [])
+        version = sectors.public()['version']
+        table = np.frombuffer(sectors.raster()[0], dtype=np.uint8).reshape(sectors.shape)
+        self.assertEqual(at(sectors, table, 12.5, 0.5), 1)                 # seen at this moment
+        self.assertEqual(at(sectors, table, 40.5, 0.5), 255)               # never seen
+        sectors.update(grid, 1.0, [])
+        self.assertEqual(sectors.public()['version'], version)             # not at every plan
+        sectors.update(grid, 30.0, [])
+        data, later = sectors.raster()
+        self.assertEqual(later, version+1)
+        table = np.frombuffer(data, dtype=np.uint8).reshape(sectors.shape)
+        self.assertEqual(at(sectors, table, 12.5, 0.5), 1+round(254*(1-math.exp(-0.3))))
+
+    def test_a_scene_without_sectors_gets_its_heat_map(self):
+        sectors = Sectors.around((0.0, 0.0), 20.0, dict(warm_s=100))
+        state = sectors.public()
+        self.assertTrue(state['implicit'])
+        self.assertEqual(state['shape'], [40, 40])
+        self.assertFalse(np.frombuffer(sectors.raster()[0], dtype=np.uint8).any())      # nothing seen, nothing shown
+        sectors.update(Seen(east=5), 0.0, [(0.0, 0.0)])
+        table = np.frombuffer(sectors.raster()[0], dtype=np.uint8).reshape(sectors.shape)
+        self.assertEqual(at(sectors, table, 2.5, 0.5), 1)                  # a robot is looking
+        self.assertEqual(at(sectors, table, 6.5, 0.5), 255)                # unknown, next to what was seen
+        self.assertEqual(at(sectors, table, 15.5, 0.5), 0)                 # far from anything seen: nobody knows
+        self.assertFalse(Sectors(PLAIN).public()['implicit'])
+
 
 
 class Zones(unittest.TestCase):

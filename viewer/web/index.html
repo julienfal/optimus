@@ -31,16 +31,12 @@
         <span><i style="background:#d89442"></i>Pente</span><span><i style="background:#8ce4f0"></i>Frontière</span>
         <span><i style="background:#6858b2"></i>Passe dessous</span><span><i style="background:#60803e"></i>Franchissable</span>
       </div>
-      <div class="group" id="legend-importance" role="img" aria-label="Importance du terrain encore à identifier, de normale à critique ; en vert, ce qui est connu ou identifié" hidden>
-        <span>Importance</span><i class="ramp" aria-hidden="true"></i><span>critique</span>
-        <span><i style="background:#3ddc97"></i>Connu</span>
+      <div class="group" id="legend-importance" role="img" aria-label="Carte de chaleur du terrain : bleu là où un robot regarde, de plus en plus rouge à mesure que le temps passe sans qu’un robot y regarde, rouge là où aucun n’a regardé ; jaune pour une zone clé ; en vert, ce qui est connu ou identifié" hidden>
+        <span>Sûr</span><i class="ramp" aria-hidden="true"></i><span>à revoir</span>
+        <span class="keyed"><i style="background:#ffe278"></i>Zone clé</span>
+        <span class="keyed"><i style="background:#3ddc97"></i>Connu</span>
       </div>
       <div class="group" id="legend-rgb" role="status" hidden></div>
-      <div class="group" id="legend-heatmap" aria-label="Heat map : où retourner voir. Bleu où le LiDAR vient de regarder, de plus en plus rouge avec le temps, rouge où il n’a jamais regardé ; le pointillé borne ce qu’un regard couvre" hidden>
-        <span><i class="field" aria-hidden="true"></i>Portée d’un regard</span>
-        <span>Sûr : vu à l’instant<i class="ramp" aria-hidden="true"></i>À risque : inconnu, ou pas revu depuis longtemps</span>
-        <span id="heat-note" role="status">Chargement…</span>
-      </div>
       <div class="group" id="scale" role="img" aria-label="Échelle d’élévation" hidden>
         <span id="scale-low"></span><i class="ramp"></i><span id="scale-high"></span>
       </div>
@@ -149,9 +145,6 @@
         title="La caméra, classée par un réseau de neurones (calculé tant que l’onglet est ouvert)"
         >Visualisation sémantique</button>
       <button data-mode="robot">Robots</button>
-      <button data-mode="heatmap" aria-pressed="false"
-        title="Où retourner voir : bleu là où le LiDAR vient de regarder, de plus en plus rouge à mesure que le temps passe, rouge là où il n’a jamais regardé"
-        >Heat map</button>
     </div>
   </div>
   <div class="control-strip scene-bar" id="scenes" role="group" aria-label="Scène" hidden></div>

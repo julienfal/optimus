@@ -143,21 +143,26 @@ sur place. Une zone atteinte qui ne s'ouvre pas, ou dont le robot ne se rapproch
 plus pendant `patience_s` (25 s de son horloge), est abandonnée.
 
 **Rondes** (`"patrol": true`). Quand il ne reste plus de zone pour un robot, il
-ne s'arrête pas : il fait des rondes. Le disque de rayon `radius_m` est découpé en
-carrés de `sweep_cell_m` (6 m) ; un carré est *regardé* dès qu'un robot passe à
-moins de `sweep_view_m` (12 m). Chaque robot sans zone vise le carré le plus
-avantageux :
+ne s'arrête pas : il retourne voir le sol qui s'est le plus réchauffé depuis qu'un
+robot l'a regardé (« Ce qui a été vu se réchauffe », plus bas : les nombres de la carte
+de chaleur de la page). Sont candidats les carrés de sol vu dont l'importance revenue
+atteint `revisit_heat` (0,5 : 83 s sans regard avec `warm_s` à 120 s), et de chacun la
+case que le robot atteint en premier. Chaque robot sans zone vise le plus avantageux :
 
 ```
-coût = trajet (m) − sweep_weight × secondes depuis le dernier regard (plafonné à sweep_max_s)
+coût = trajet (m) − revisit_m × importance revenue autour du carré (moyenne sur ce qu'un regard couvre)
      + éloignement des points visés par les autres robots
-     − sticky_m si c'est le carré qu'il vise déjà
+     − sticky_m si c'est l'endroit qu'il vise déjà
 ```
 
 Le robot change d'objectif dès que le carré a été regardé, sans s'y arrêter : il
 balaye. Une zone à explorer qui apparaît (une frontière découverte en chemin)
-reprend la priorité. Un carré que le robot n'arrive pas à approcher est laissé
-pour un tour suivant.
+reprend la priorité. Un endroit que le robot n'arrive pas à approcher est laissé de
+côté `revisit_retry_s` (120 s), avec ce qui est à moins de 3 m de lui. Tant que rien
+n'est assez réchauffé, le robot attend sur place (« Tout vient d'être vu — repart quand
+une zone se réchauffe ») et repart seul : avec `patrol`, seul « Arrêter » l'arrête.
+Jusqu'au 3 déc. 2026 les rondes visaient des carrés de 6 m, « regardés » dès qu'un
+robot passait à moins de 12 m, murs ou pas (`sweep_*`).
 
 **Ordres pour un seul robot** (donnés par l'assistant, [assistant/](../assistant/README.md)).
 `park(robot)` l'arrête où il est, quoi que fassent les autres ; `explore(robot)` le met
@@ -215,6 +220,31 @@ Un point clé est **identifié** quand `identified` (80 %) de sa surface a été
 cesse alors d'attirer. L'intérieur d'un bâtiment vu de tous les côtés compte comme vu
 (`hole_m2`). La page reçoit les mêmes nombres (`GET /api/explore/importance`) : ce
 qui est dessiné est ce sur quoi les robots décident.
+
+**Ce qui a été vu se réchauffe** (`warm_s`, 120 s). Un sol vu ne reste pas sûr pour
+toujours. Tant qu'un robot le regarde, son importance est nulle ; dès qu'aucun ne le
+regarde, elle revient :
+
+```
+importance = priorité de sa zone × (1 − exp(−secondes depuis le dernier regard / warm_s))
+```
+
+soit 63 % après `warm_s` et 95 % après trois fois ce temps. Un robot **regarde** un
+carré quand il est à moins de `look_m` (10 m) de lui et que rien de la carte ne cache
+son sol : un rayon par degré autour du robot, arrêté au premier obstacle de la carte de
+l'explorateur ; il faut qu'un tiers du sol du carré soit en vue. Ce qui est à moins de
+2 m du robot est regardé de toute façon. Seul le sol se réchauffe : un carré de murs ou
+de mobilier n'a rien à revoir, ni l'intérieur d'un bâtiment compté comme vu. Les temps
+sont ceux de l'horloge monotone du programme : une mise à l'heure de l'ordinateur ne
+réchauffe rien. `"warm_s": 0` : ce qui a été vu l'est pour de bon (le comportement
+d'avant le 3 déc. 2026). Avec `"patrol": true`, les robots retournent d'eux-mêmes vers
+ce qui s'est réchauffé (« Rondes », plus haut).
+
+**Sans `"sectors"` dans la scène**, la carte de chaleur existe quand même : une seule
+zone à identifier, de `radius_m` autour du départ (150 m au plus). Personne ne sait
+jusqu'où va le vrai terrain, alors ce qui n'a jamais été vu ne compte qu'à moins de 3 m
+de ce qui l'a été (`rim_m`) et dans les poches que le terrain vu entoure. Les zones de
+frontière n'y reçoivent pas d'importance : l'exploration elle-même ne change pas.
 
 **La carte de ce qui est connu.** Une zone `known` sans carte, c'est seulement « rien
 à explorer ici » : les robots n'y verraient pas leur chemin au-delà de la portée de
@@ -400,9 +430,10 @@ suivre) ; rien n'a encore roulé sur le vrai robot.
 | `speed_mps`, `turn_rps` | 0,8 ; 0,8 | vitesse d'avance et de lacet maximales (`turn_rps` : robots qui pivotent seulement) |
 | `radius_m` | 60 | rayon maximal autour du départ |
 | `origin` | départ du premier robot | centre de ce rayon, `[x, y]` |
-| `patrol` | non | rondes une fois l'exploration finie |
-| `sweep_cell_m`, `sweep_view_m` | 6 ; 12 | rondes : taille des carrés, distance à laquelle un carré est regardé |
-| `sweep_weight`, `sweep_max_s` | 0,4 ; 300 | rondes : mètres de trajet que vaut une seconde sans regard, et plafond |
+| `patrol` | non | rondes une fois l'exploration finie : les robots retournent voir ce qui s'est réchauffé |
+| `revisit_heat` | 0,5 | rondes : un sol vaut le retour à partir de cette importance revenue (1 : jamais regardé) |
+| `revisit_m` | 40 | rondes : mètres de trajet que vaut un endroit entouré de sol réchauffé |
+| `revisit_retry_s` | 120 | rondes : un endroit qu'un robot n'a pas pu atteindre est laissé de côté ce temps-là, et ce qui est à moins de 3 m de lui |
 | `robot_radius_m`, `safety_m` | 0,6 ; 0,15 | cercle du robot et marge autour des obstacles |
 | `max_slope_deg` | 22 | pente maximale |
 | `zone_m`, `separation_m` | 4 ; 6 | taille des zones, distance entre objectifs |
@@ -413,7 +444,7 @@ suivre) ; rien n'a encore roulé sur le vrai robot.
 | `standing_s` | 3 | carte commune : ce qu'un robot a vu tenir quelque part y figure ce temps-là après son dernier retour ; ensuite seul ce qui est resté 2 s est gardé |
 | `recheck_s` | 20 | période de comparaison des cartes entre robots |
 | `autostart` | non | part sans attendre le bouton (démo) |
-| `sectors` | aucun | zones connues, à identifier et points clés (« Secteurs ») : `{"front": ligne, "areas": [...], "pull_m": 40, "identified": 0.8}` |
+| `sectors` | une zone à identifier autour du départ | zones connues, à identifier et points clés (« Secteurs ») : `{"front": ligne, "areas": [...], "pull_m": 40, "identified": 0.8, "warm_s": 120, "look_m": 10}`. Sans `areas`, seuls les réglages sont pris (`{"warm_s": 300}`) |
 | `priority_m` | 25 | mètres de trajet que vaut un point d'importance d'une zone ; 0 : l'importance ne joue pas |
 
 Les autres (`gain_weight`, `rival_weight`, `sticky_m`, `lookahead_m`…) sont

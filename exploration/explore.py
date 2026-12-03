@@ -39,9 +39,10 @@ from a Dijkstra search over the cost map (native), and a pure-pursuit loop turns
 it into velocity commands. A robot stops when its position or its LiDAR goes
 silent, when something stands just ahead, or when a moving object comes close.
 
-With `"patrol": true` the robots do not stop once everything is explored: they
-make rounds. The area is cut into squares; a robot without a zone goes to the
-square nobody has come near for longest, and the others keep away from it.
+With `"patrol": true` the robots do not stop once everything is explored: they go
+back to the ground that has warmed up most since a robot last looked at it
+(sectors.py, the same numbers as the heat map of the page), and the others keep
+away from the place one of them is heading for.
 
 A robot with `"steering": "ackermann"` (the Patrol) cannot turn on the spot: its path
 comes from a search that knows its turning radius and may back up (car_planner.py), and
@@ -106,11 +107,10 @@ DEFAULTS = dict(
     patience_s=25.0,         # robot time without getting closer before a zone is given up
     radius_m=60.0,           # nothing is explored farther than this from the origin
     origin=None,             # centre of the area [x, y]; by default where the first robot started
-    patrol=False,            # once everything is explored, keep making rounds of the area
-    sweep_cell_m=6.0,        # rounds: the area is cut into squares of this size…
-    sweep_view_m=12.0,       # …and a square has been looked at when a robot comes this close
-    sweep_weight=0.4,        # metres of travel that one second without a look is worth
-    sweep_max_s=300.0,       # beyond that, a square does not get any more urgent
+    patrol=False,            # once everything is explored, go back to the ground that has warmed up (sectors.py)
+    revisit_heat=0.5,        # ground is worth going back to from this importance (of 1: never looked at)
+    revisit_m=40.0,          # metres of travel that warm ground all around a place is worth
+    revisit_retry_s=120.0,   # a place that could not be reached is left alone this long
     speed_mps=0.8,
     turn_rps=0.8,
     lookahead_m=1.2,
@@ -1195,10 +1195,13 @@ def assign(robots, zone_list, grid, config):
     return chosen
 
 
+PUT_OFF_M = 3.0          # a place that could not be reached: nothing this close to it is tried for a while
+
 TEXT = dict(off='Lecture seule', paused='En pause', waiting='Attend la carte', moving='Explore',
             blocked='Obstacle devant — contourne', giveway='Laisse passer un objet mobile',
             drop='Vide devant — arrêt',
             stuck='Coincé — recule', done='Plus rien à explorer ici', nolidar='LiDAR muet — arrêt',
+            resting='Tout vient d’être vu — repart quand une zone se réchauffe',
             nomaneuver='Aucune manœuvre possible — autre zone', turnaround='Change de sens',
             steering='Braque avant de partir',
             offroute='Hors trajet — recalcule',
@@ -1240,7 +1243,7 @@ class Task:
         self.arrived = 0          # planning cycles spent at a zone that does not open up
         self.idle = 0             # planning cycles in a row without any zone to go to
         self.best = None          # (closest approach to the goal in metres, robot time it was reached)
-        self.kind = 'explore'     # what the goal is: a zone to 'explore', a square of the 'patrol',
+        self.kind = 'explore'     # what the goal is: a zone to 'explore', ground to see again ('patrol'),
                                   # or the point it was told to 'goto'
         self.toward = None        # the key area its zone leads to, by name (sectors.py)
         self.manual = None        # the order given by hand, if any: one dict per order (Explorer.goto)
@@ -1270,7 +1273,7 @@ class Task:
             text = TEXT[status]
             if status == 'moving' and self.remaining:
                 text = (f'Va au point · {self.remaining:.0f} m' if self.kind == 'goto'
-                        else f'Ronde · point à {self.remaining:.0f} m' if self.kind == 'patrol'
+                        else f'Retourne voir · zone à {self.remaining:.0f} m' if self.kind == 'patrol'
                         else f'Explore · {self.toward} à {self.remaining:.0f} m' if self.toward
                         else f'Explore · zone à {self.remaining:.0f} m')
             order, step = self.manual, self.step
@@ -1306,9 +1309,10 @@ class Explorer:
         self.memory = {}      # cells seen / inspected so far, kept from one map to the next
         # The areas of the mission, if the scene has any, and the map the team already
         # has of those it knows (asked from the robots' sources at the first plan).
-        self.sectors = Sectors(self.config['sectors']) if self.config.get('sectors') else None
+        # A scene that names no area gets one around its origin, once that is known (plan).
+        self.sectors = Sectors(self.config['sectors']) if (self.config.get('sectors') or {}).get('areas') else None
         self.prior = None
-        self.sweep = None     # rounds: (centres of the squares, wall time each was last looked at)
+        self.put_off = []     # revisits: (x, y, wall time until which that place is left alone)
         self.epochs = None    # the robots' map generations: a rebuilt map voids the memory
         self.checked_at = 0.0
         self.offsets = {}     # robot id -> offset seen at the last comparison, awaiting confirmation
@@ -1508,9 +1512,11 @@ class Explorer:
         with self.lock:
             self.generation += 1
             self.memory, self.given_up, self.blocked, self.offsets, self.report = {}, [], [], {}, []
-            self.origin, self.grid, self.shown, self.epochs, self.sweep = None, None, None, None, None
+            self.origin, self.grid, self.shown, self.epochs, self.put_off = None, None, None, None, []
             self.map_bytes = b''
             self.map_version += 1
+            if self.sectors is not None and self.sectors.implicit:
+                self.sectors = None       # made again around the next origin
             if self.sectors is not None:
                 self.sectors.reset()
             self.summary = dict(self.summary, explored_m2=0, zones=[], given_up=[], check=[],
@@ -1612,8 +1618,10 @@ class Explorer:
         for task in self.tasks.values():
             bodies[task.body_key] = task.body
         self.mark('columns')
+        if self.sectors is None and self.origin is not None:
+            self.sectors = Sectors.around(self.origin, config['radius_m'], config.get('sectors'))
         fused = columns
-        if self.sectors is not None:
+        if self.sectors is not None and not self.sectors.implicit:
             if self.prior is None:
                 self.prior = self.survey(cell)
             if len(self.prior):
@@ -1625,8 +1633,9 @@ class Explorer:
         if grid is None:
             return
         if self.sectors is not None:
-            self.sectors.update(grid)
-            self.sectors.rate(grid, grid.zones)
+            self.sectors.update(grid, now, [robot['pose'] for robot in robots])
+            if not self.sectors.implicit:
+                self.sectors.rate(grid, grid.zones)
         # A robot that still holds obstacle evidence where another has since seen
         # clear ground drops it: its map then shows what stood there as a trace.
         for worker, rows in zip(aligned, columns):
@@ -1718,7 +1727,8 @@ class Explorer:
                     continue
                 # A map that has only just started has no frontier yet: wait before concluding.
                 task.idle += 1
-                task.set_plan('done' if task.idle >= 4 else 'waiting')
+                # With rounds, nothing is over: the robot leaves again once ground has warmed up.
+                task.set_plan('waiting' if task.idle < 4 else 'resting' if config['patrol'] else 'done')
                 task.arrived = 0
                 continue
             task.idle = 0
@@ -1740,7 +1750,8 @@ class Explorer:
             # give it up so that the robot does not come back to it for ever.
             if task.arrived >= 5 or clock-task.best[1] > config['patience_s']:
                 if patrol:
-                    self.sweep[1][zone] = now     # cannot get there: leave it for a later round
+                    # cannot get there: leave it for a later round
+                    self.put_off.append((gx, gy, now+config['revisit_retry_s']))
                 else:
                     self.given_up.append((gx, gy))
                 task.arrived, task.best = 0, None
@@ -1751,7 +1762,7 @@ class Explorer:
                 if path is None:
                     # No manoeuvre leads there: give the place up, as a zone that cannot be approached.
                     if patrol:
-                        self.sweep[1][zone] = now
+                        self.put_off.append((gx, gy, now+config['revisit_retry_s']))
                     else:
                         self.given_up.append((gx, gy))
                     task.arrived, task.best = 0, None
@@ -1943,46 +1954,50 @@ class Explorer:
         return task.route_goal == goal
 
     def rounds(self, searches, chosen, grid, poses, now):
-        """Rounds: a robot left without a zone goes where nobody has looked for longest.
-        Returns {robot index: (square index, goal cell, travel in metres)}."""
-        config, cell = self.config, grid.cell
-        if self.origin is None:
+        """Rounds: a robot left without a zone goes back to the ground that has warmed up
+        most since a robot last looked at it (sectors.py). The cost of a square is the
+        travel to it, less `revisit_m` for warm ground all around it: a look from there
+        covers it all. Returns {robot index: (square, goal cell, travel in metres)}."""
+        config, cell, sectors = self.config, grid.cell, self.sectors
+        if sectors is None:
             return {}
-        if self.sweep is None:
-            step, reach = config['sweep_cell_m'], config['radius_m']
-            ticks = np.arange(-int(reach//step), int(reach//step)+1)*step
-            xs, ys = (a.ravel() for a in np.meshgrid(ticks, ticks))
-            inside = np.hypot(xs, ys) <= reach
-            self.sweep = (np.column_stack((xs[inside]+self.origin[0], ys[inside]+self.origin[1])),
-                          np.full(int(inside.sum()), -np.inf))
-        centres, looked = self.sweep
-        for pose in poses.values():
-            if pose:
-                looked[np.hypot(centres[:, 0]-pose[0], centres[:, 1]-pose[1]) < config['sweep_view_m']] = now
-        age = np.minimum(now-looked, config['sweep_max_s'])
-        i = np.floor(centres[:, 1]/cell).astype(np.int64)-grid.y0
-        j = np.floor(centres[:, 0]/cell).astype(np.int64)-grid.x0
-        inside = (i >= 0) & (i < grid.shape[0]) & (j >= 0) & (j < grid.shape[1])
+        again, pull = sectors.revisit()
+        warm = again >= config['revisit_heat']
+        if not warm.any():
+            return {}
+        self.put_off = [entry for entry in self.put_off if entry[2] > now]
+        look_m = sectors.config['look_m']
         taken = [grid.world(*goal) for _, goal, _ in chosen.values()]
         result = {}
         for r, entry in enumerate(searches):
             if r in chosen or entry['dist'] is None:
                 continue
-            travel = np.full(len(centres), np.inf)
-            travel[inside] = entry['dist'][i[inside], j[inside]]*cell
-            value = travel-config['sweep_weight']*age
-            value[age < 5.0] = np.inf                       # somebody has just been there
-            for x, y in taken:                              # not where another robot is going
-                value += 3*np.maximum(0.0, config['sweep_view_m']-np.hypot(centres[:, 0]-x, centres[:, 1]-y))
-            task = entry['task']
-            if task.kind == 'patrol' and task.goal:         # carry on to the square already aimed at
-                value[np.hypot(centres[:, 0]-task.goal[0], centres[:, 1]-task.goal[1]) < 0.5*config['sweep_cell_m']] \
-                    -= config['sticky_m']
-            square = int(np.argmin(value))
-            if not np.isfinite(value[square]):
+            # Of each warm square, the cell this robot reaches first: its goal there.
+            ii, jj = np.nonzero(np.isfinite(entry['dist']))
+            x, y = (jj+grid.x0+0.5)*cell, (ii+grid.y0+0.5)*cell
+            u = np.floor((x-sectors.x0)/sectors.cell).astype(np.int64)
+            v = np.floor((y-sectors.y0)/sectors.cell).astype(np.int64)
+            ok = (u >= 0) & (u < sectors.shape[1]) & (v >= 0) & (v < sectors.shape[0])
+            ok[ok] = warm[v[ok], u[ok]]
+            for px, py, _ in self.put_off:                  # could not be reached a moment ago
+                ok &= np.hypot(x-px, y-py) > PUT_OFF_M
+            if not ok.any():
                 continue
-            result[r] = (square, (int(i[square]), int(j[square])), float(travel[square]))
-            taken.append((centres[square, 0], centres[square, 1]))
+            ii, jj, x, y, square = ii[ok], jj[ok], x[ok], y[ok], (v*sectors.shape[1]+u)[ok]
+            travel = entry['dist'][ii, jj]*cell
+            order = np.argsort(travel, kind='stable')
+            squares, first = np.unique(square[order], return_index=True)
+            best = order[first]
+            x, y, travel = x[best], y[best], travel[best]
+            value = travel-config['revisit_m']*pull.ravel()[squares]
+            for gx, gy in taken:                            # not where another robot is going
+                value += 3*np.maximum(0.0, look_m-np.hypot(x-gx, y-gy))
+            task = entry['task']
+            if task.kind == 'patrol' and task.goal:         # carry on to the place already aimed at
+                value[np.hypot(x-task.goal[0], y-task.goal[1]) < 2.0] -= config['sticky_m']
+            k = int(np.argmin(value))
+            result[r] = (int(squares[k]), (int(ii[best[k]]), int(jj[best[k]])), float(travel[k]))
+            taken.append((float(x[k]), float(y[k])))
         return result
 
     def place_beside(self, workers, robots):
