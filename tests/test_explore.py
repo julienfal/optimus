@@ -342,6 +342,37 @@ class OrderTests(unittest.TestCase):
         self.robot.pose = (0.0, 0.0, 0.0, 0.0)                            # wherever it is afterwards, it has arrived
         self.assertEqual(self.plan()['status'], 'reached')
 
+    def test_home_brings_the_robot_back_to_where_it_first_set_off(self):
+        self.assertIsNone(self.fleet.home_of('a'))                        # no order yet, and no trail here
+        self.assertFalse(self.fleet.home('a'))
+        self.assertTrue(self.fleet.goto('a', 7.0, 0.0))                   # first order: it stood at (0, 0)
+        self.robot.pose = (6.7, 0.1, 0.0, 0.0)
+        self.assertEqual(self.plan()['status'], 'reached')
+        self.assertTrue(self.fleet.goto('a', 6.0, 2.0))                   # a later order does not move its home
+        self.assertEqual(self.fleet.home_of('a'), (0.0, 0.0))
+        self.assertTrue(self.fleet.home())                                # every robot of ours
+        self.assertEqual(self.task.manual['point'], (0.0, 0.0))
+        doing = {'a': self.plan()}
+        self.fleet.with_homes(doing)
+        self.assertEqual((doing['a']['home'][:2], doing['a']['homing']), ([0.0, 0.0], True))
+        self.assertRegex(doing['a']['text'], '^Retour au départ · ')
+        self.robot.pose = (0.1, 0.0, 0.0, 0.0)
+        doing = {'a': self.plan()}
+        self.fleet.with_homes(doing)
+        self.assertEqual(doing['a']['text'], 'Revenu au départ — attend un ordre')
+        self.fleet.goto('a', 6.0, 2.0)                                    # any other point: the usual words
+        doing = {'a': self.plan()}
+        self.fleet.with_homes(doing)
+        self.assertEqual((doing['a']['homing'], doing['a']['text'][:11]), (False, 'Va au point'))
+
+    def test_without_an_order_home_is_the_start_of_the_trail(self):
+        self.robot.trail = [[2.0, 1.0, 0.0], [2.5, 1.0, 0.0]]
+        self.robot.pose = (3.0, 1.0, 0.0, 0.0)
+        self.assertTrue(self.fleet.home('a'))
+        self.assertEqual(self.task.manual['point'], (2.0, 1.0))
+        self.robot.trail = [[2.5, 1.0, 0.0]]                              # whatever the trail becomes
+        self.assertEqual(self.fleet.home_of('a'), (2.0, 1.0))
+
     def test_point_that_cannot_be_reached_is_approached(self):
         self.fleet.goto('a', 14.0, 0.0)                                   # 4 m beyond what is mapped
         state = self.plan()

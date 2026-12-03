@@ -149,7 +149,8 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #order i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--robot); }
 #order span { overflow: hidden; text-overflow: ellipsis; }
 #order button { padding: 5px 9px; border-radius: 999px; }
-#order-explore, #order-park, #order-release { color: var(--text); background: rgba(255, 255, 255, .09); }
+#order-explore, #order-park, #order-release, #order-home { color: var(--text); background: rgba(255, 255, 255, .09); }
+#home { color: var(--text); padding: 6px 12px 6px 9px; font-weight: 500; }
 #order-close { padding: 5px 6px; }
 
 #count, #explored {
@@ -212,6 +213,12 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 #legend-importance .ramp { width: 72px; height: 6px; border-radius: 3px;
                            background: linear-gradient(90deg, #2670ec, #7a56de, #ce3e96, #ff4d5e); }
 #legend-importance.plain .keyed { display: none; }
+/* Without areas the heat is the colour of the floor itself (cloud_renderer.js: HEAT_RGB). */
+#legend-importance.plain .ramp { background: linear-gradient(90deg, #2870bc, #4254a8, #703c84, #842e40); }
+#legend-importance:not(.plain) #heat-toggle { display: none; }
+#legend-importance.off span, #legend-importance.off .ramp { opacity: .35; }
+#heat-toggle { color: var(--muted); background: none; opacity: .6; }
+#heat-toggle.on { color: var(--text); background: rgba(255, 255, 255, .09); opacity: 1; }
 #alert { position: absolute; top: 0; left: 50%; transform: translateX(-50%); margin: 0; padding: 7px 15px 7px 12px;
          display: flex; align-items: center; gap: 9px; border-radius: 999px; font-weight: 500; white-space: nowrap;
          color: #ffe3e6; background: rgba(255, 77, 94, .16); border: 1px solid rgba(255, 77, 94, .6);

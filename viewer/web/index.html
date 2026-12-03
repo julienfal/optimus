@@ -31,8 +31,9 @@
         <span><i style="background:#d89442"></i>Pente</span><span><i style="background:#8ce4f0"></i>Frontière</span>
         <span><i style="background:#6858b2"></i>Passe dessous</span><span><i style="background:#60803e"></i>Franchissable</span>
       </div>
-      <div class="group" id="legend-importance" role="img" aria-label="Carte de chaleur du terrain : bleu là où un robot regarde, de plus en plus rouge à mesure que le temps passe sans qu’un robot y regarde, rouge là où aucun n’a regardé ; jaune pour une zone clé ; en vert, ce qui est connu ou identifié" hidden>
-        <span>Sûr</span><i class="ramp" aria-hidden="true"></i><span>à revoir</span>
+      <div class="group" id="legend-importance" role="group" aria-label="Chaleur du sol : bleu là où un robot vient de regarder, de plus en plus rouge à mesure que le temps passe sans qu’un robot y regarde ; jaune pour une zone clé ; en vert, ce qui est connu ou identifié" hidden>
+        <button id="heat-toggle" class="on" aria-pressed="true" title="Afficher ou masquer la chaleur du sol : le sol est bleu là où un robot vient de regarder, puis rougit en deux minutes — c’est là qu’il faut retourner voir. Les obstacles, les pentes et les frontières gardent leurs couleurs.">Chaleur</button>
+        <span>Vu à l’instant</span><i class="ramp" aria-hidden="true"></i><span>à revoir</span>
         <span class="keyed"><i style="background:#ffe278"></i>Zone clé</span>
         <span class="keyed"><i style="background:#3ddc97"></i>Connu</span>
       </div>
@@ -74,6 +75,7 @@
   <i></i><span id="order-text"></span>
   <button id="order-explore" title="Ce robot explore ; les autres continuent ce qu’ils faisaient">Explorer</button>
   <button id="order-park" title="Ce robot s’arrête où il est, jusqu’au prochain ordre">Arrêter</button>
+  <button id="order-home" title="Ce robot retourne à son point de départ (la petite maison sur la carte) et y reste" hidden>Retour au départ</button>
   <button id="order-release" hidden>Annuler l’ordre</button>
   <button id="order-close" title="Désélectionner ce robot" aria-label="Désélectionner ce robot">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
@@ -129,6 +131,9 @@
     <div class="group">
       <button id="explore" hidden aria-pressed="false">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path class="play" d="M5 3.5v9l7-4.5z"/><path class="stop" d="M4.5 4.5h7v7h-7z"/></svg><span>Explorer</span>
+      </button>
+      <button id="home" hidden title="Tous les robots retournent à leur point de départ (les petites maisons sur la carte) et y restent : les robots se déplacent">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7.5L8 3l5.5 4.5M4 6.8V13h8V6.8"/></svg><span>Retour au départ</span>
       </button>
     </div>
     <div class="group" hidden>

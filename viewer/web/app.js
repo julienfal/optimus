@@ -19,6 +19,8 @@ let sceneList = [];                 // the scenes the server offers: [{id, label
 let mission = null;                 // exploration: tasks, zones, state (from /api/state)
 let watch = null;                   // surveillance of a post: perimeter and contacts, when the scene has one
 let heat = null, heatLoading = false; // heat map of the ground: what is still to identify, what is to see again
+let heatShown = true, heated = null;  // the heat drawn in the exploration map (legend button), and that map with it
+try { heatShown = localStorage.getItem('optimus-heat') !== '0'; } catch (error) { /* private browsing */ }
 let missionRows = null, missionMesh = null, missionVersion = 0, missionLoading = false;
 let missionFor = null;              // the robot whose body the exploration map is drawn for
 let minimap = null;                 // the raster shown top right, with its screen-to-world mapping
@@ -118,7 +120,7 @@ function options() {
           hide: [0, 1, 2, 3].map(k => hidden.has(k) || (surface && k === 1 && terrains(shown()).length > 0))};
 }
 function terrains(visible) {
-  if (mode === 'explore') return missionMesh?.length ? [{key: 'mission', mesh: missionMesh, classes: true, cell: mission?.cell || .25}] : [];
+  if (mode === 'explore') return missionMesh?.length ? [{key: 'mission', mesh: exploreMesh(), classes: true, cell: mission?.cell || .25}] : [];
   if (mode !== 'elevation') return [];
   return visible.filter(r => r.terrain?.length).map(r => ({key: r.id + 'terrain', mesh: r.terrain, cell: r.elevation_cell || .25}));
 }
@@ -156,7 +158,7 @@ function software(list, view, grounds) {
       if (terrain.classes) {
         const kind = Math.floor(mesh[i + 3] + .001), lit = (mesh[i + 3] - kind - .01) / .98;
         const light = kind === 5 ? 1 - .25 * (1 - fogOf(distance)) / .6 : (.55 + .6 * lit) * fogOf(distance);
-        color = TRAVERSE_RGB[kind].map(v => Math.min(255, v * light));
+        color = traverseRGB(kind).map(v => Math.min(255, v * light));
       } else {
         const shade = (.38 + .78 * (mesh[i + 3] + mesh[i + 15]) / 2) * fogOf(distance);
         color = heightColor((z + center[2] - view.low) / Math.max(.01, view.high - view.low)).map(v => Math.min(255, v * shade));
@@ -428,24 +430,70 @@ async function loadImportance() {
     const version = Number(response.headers.get('X-Version')), bytes = new Uint8Array(await response.arrayBuffer());
     const [rows, columns] = sectors.shape;
     if (response.ok && bytes.length === rows * columns) {
-      const raster = document.createElement('canvas'); raster.width = columns; raster.height = rows;
-      const image = raster.getContext('2d').createImageData(columns, rows), px = image.data;
-      for (let i = 0; i < bytes.length; i++) {
-        if (!bytes[i]) continue;
-        // 1: a robot is looking; 255: the highest priority, not looked at
-        const [r, g, b, a] = groundColor((bytes[i] - 1) / 254 * sectors.most);
-        px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a * 255;
+      let raster = null;
+      if (!sectors.implicit) {
+        // A mission with areas: its picture, laid on the map (what is still to identify lies beyond the map).
+        raster = document.createElement('canvas'); raster.width = columns; raster.height = rows;
+        const image = raster.getContext('2d').createImageData(columns, rows), px = image.data;
+        for (let i = 0; i < bytes.length; i++) {
+          if (!bytes[i]) continue;
+          // 1: a robot is looking; 255: the highest priority, not looked at
+          const [r, g, b, a] = groundColor((bytes[i] - 1) / 254 * sectors.most);
+          px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a * 255;
+        }
+        raster.getContext('2d').putImageData(image, 0, 0);
       }
-      raster.getContext('2d').putImageData(image, 0, 0);
-      heat = {version, canvas: raster, origin: sectors.origin, cell: sectors.cell, rows, columns};
+      heat = {version, bytes, canvas: raster, origin: sectors.origin, cell: sectors.cell, rows, columns};
       requestDraw();
     }
   } catch (error) { console.error(error); } finally { heatLoading = false; }
 }
+// How warm the ground is at (x, y): 0 where a robot is looking, 1 where nobody has looked
+// for long, -1 where the picture says nothing. Between the centres of its squares of a
+// metre the picture is blended, so that the floor shades off instead of showing squares.
+function warmthAt(x, y) {
+  const u = (x - heat.origin[0]) / heat.cell - .5, v = (y - heat.origin[1]) / heat.cell - .5;
+  const column = Math.floor(u), row = Math.floor(v), fu = u - column, fv = v - row;
+  let sum = 0, weight = 0;
+  for (let b = 0; b < 2; b++) for (let a = 0; a < 2; a++) {
+    const c = column + a, r = row + b;
+    if (c < 0 || r < 0 || c >= heat.columns || r >= heat.rows) continue;
+    const byte = heat.bytes[r * heat.columns + c];
+    if (!byte) continue;
+    const share = (a ? fu : 1 - fu) * (b ? fv : 1 - fv);
+    sum += share * (byte - 1) / 254; weight += share;
+  }
+  return weight > .05 ? sum / weight : -1;
+}
+// The mesh of the exploration map with the heat of the ground in it: the free cells, and
+// those too close to an obstacle, change class (cloud_renderer.js: HEAT_BASE). Obstacles,
+// slopes and frontiers keep theirs: nothing is ever laid over them.
+function warmMesh(mesh) {
+  const warm = mesh.slice();
+  for (let i = 0; i < warm.length; i += 24) {
+    const kind = Math.floor(warm[i + 3] + .001);
+    if (kind !== 1 && kind !== 2) continue;
+    const t = warmthAt((warm[i] + warm[i + 8]) / 2, (warm[i + 1] + warm[i + 9]) / 2);
+    if (t < 0) continue;
+    const lift = HEAT_BASE + (kind === 2 ? HEAT_LEVELS : 0) + Math.round(t * (HEAT_LEVELS - 1)) - kind;
+    for (let k = 3; k < 24; k += 4) warm[i + k] += lift;
+  }
+  return warm;
+}
+// What the exploration view draws: the map, with the heat of its ground when the scene
+// has one without areas (a mission with areas keeps its own picture, drawHeat) and the
+// legend's button has not put it out.
+function exploreMesh() {
+  if (!heatShown || !heat?.bytes || !heatOf()?.implicit) return missionMesh;
+  if (heated?.from !== missionMesh || heated.version !== heat.version) {
+    heated = {from: missionMesh, version: heat.version, mesh: warmMesh(missionMesh)};
+  }
+  return heated.mesh;
+}
 // The ground is flat enough, and the view has no perspective: a raster of the ground
 // is one image under a linear map.
 function drawHeat(level) {
-  if (!heat) return;
+  if (!heat?.canvas) return;
   const [x0, y0] = heat.origin, o = project([x0, y0, level]), px = project([x0 + heat.cell, y0, level]), py = project([x0, y0 + heat.cell, level]);
   ctx.save();
   ctx.transform(px[0] - o[0], px[1] - o[1], py[0] - o[0], py[1] - o[1], o[0], o[1]);
@@ -460,6 +508,7 @@ function areaLabel(area) {
 }
 function sectorLayer(now) {
   // The heat map belongs to the exploration view: elsewhere it would hide the cloud.
+  // Without areas it is in the map itself (exploreMesh).
   if (heatOf() && mode === 'explore') drawHeat(heatOf().level);
   const sectors = sectorsOf();
   if (!sectors) return;
@@ -540,6 +589,8 @@ function priorities() {
   panel.hidden = !sectors || Boolean(watch);
   $('legend-importance').hidden = !heatOf() || mode !== 'explore';
   $('legend-importance').classList.toggle('plain', !sectors);
+  $('legend-importance').classList.toggle('off', !sectors && !heatShown);
+  $('heat-toggle').classList.toggle('on', heatShown); $('heat-toggle').setAttribute('aria-pressed', String(heatShown));
   if (!sectors) { panel.dataset.key = ''; return; }
   const heading = area => robots.filter(r => taskOf(r)?.toward === area.name);
   const keys = sectors.areas.filter(area => area.kind === 'key')
@@ -604,7 +655,15 @@ function tasks(now) {
       }
       ctx.stroke(); ctx.setLineDash([]);
     }
-    if (task.manual) {
+    if (task.home) {
+      // Where it started from, and where « Retour au départ » sends it: a small house.
+      const h = project(task.home);
+      ctx.globalAlpha = task.homing ? 1 : .7; ctx.strokeStyle = robot.color; ctx.fillStyle = '#08090b'; ctx.lineWidth = 1.8; ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(h[0] - 7, h[1] - 1); ctx.lineTo(h[0], h[1] - 8); ctx.lineTo(h[0] + 7, h[1] - 1);
+      ctx.lineTo(h[0] + 5, h[1] - 1); ctx.lineTo(h[0] + 5, h[1] + 6); ctx.lineTo(h[0] - 5, h[1] + 6); ctx.lineTo(h[0] - 5, h[1] - 1);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    if (task.manual && !task.homing) {
       // Where it was sent by hand: a diamond, which stays once the robot is there.
       const q = project(task.manual);
       ctx.globalAlpha = 1; ctx.strokeStyle = robot.color; ctx.fillStyle = '#08090b'; ctx.lineWidth = 2; ctx.setLineDash([]);
@@ -1243,6 +1302,8 @@ function refresh() {
   $('talk').parentElement.hidden = spectator || !assistantOn;
   if (!assistantOn) $('assistant').hidden = true;
   if (spectator) $('assistant').hidden = true;
+  // Back to where each robot started from: once one of them has a starting point.
+  $('home').hidden = button.hidden || !Object.values(mission?.robots || {}).some(task => task.home);
   button.parentElement.hidden = button.hidden;      // no empty group, no stray separator
   $('title').title = spectator ? 'Afficher ou masquer les robots — vous êtes spectateur, en lecture seule' : 'Afficher ou masquer les robots';
   if (mission?.available) {
@@ -1263,6 +1324,7 @@ function refresh() {
     order.style.setProperty('--robot', chosen.color);
     if ($('order-text').textContent !== text) $('order-text').textContent = text;
     $('order-release').hidden = !held;
+    $('order-home').hidden = !taskOf(chosen)?.home;
     $('order-release').title = mission.active ? 'Ce robot reprend l’exploration avec les autres' : 'Ce robot s’arrête';
   }
   document.querySelector('[data-mode=explore]').hidden = !mission?.available;
@@ -1414,6 +1476,14 @@ $('order-release').onclick = () => { if (selected) command('release', {robot: se
 // The picked robot alone: it explores, or stops where it stands. The others are not touched.
 $('order-explore').onclick = () => { if (selected) { setMode('explore'); command('explore', {robot: selected}); } };
 $('order-park').onclick = () => { if (selected) command('park', {robot: selected}); };
+// Back to where it started from (the small house on the map): the picked robot, or all of them.
+$('order-home').onclick = () => { if (selected) { setMode('explore'); command('home', {robot: selected}); } };
+$('home').onclick = () => { setMode('explore'); command('home'); };
+$('heat-toggle').onclick = () => {
+  heatShown = !heatShown;
+  try { localStorage.setItem('optimus-heat', heatShown ? '1' : '0'); } catch (error) { /* private browsing */ }
+  refresh();
+};
 $('order-close').onclick = () => select(null);
 // Reset: the first click arms the button for three seconds, the second wipes every
 // map on the server. Nothing can be brought back, so one click is not enough.

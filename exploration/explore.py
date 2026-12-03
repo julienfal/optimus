@@ -1223,6 +1223,7 @@ def assign(robots, zone_list, grid, config):
 
 
 PUT_OFF_M = 3.0          # a place that could not be reached: nothing this close to it is tried for a while
+HOME_SAME_M = 0.3        # a point given by hand this close to a robot's starting point is its way back home
 
 TEXT = dict(off='Lecture seule', paused='En pause', waiting='Attend la carte', moving='Explore',
             blocked='Obstacle devant — contourne', giveway='Laisse passer un objet mobile',
@@ -1313,7 +1314,20 @@ class Task:
                         toward=self.toward if status == 'moving' and self.kind == 'explore' and not order else None)
 
 
+def home_text(public):
+    """What a robot on its way back to its starting point is doing, in the words of the
+    page; None when the usual words say it better (an obstacle ahead, a stop)."""
+    status = public.get('status')
+    if status == 'moving' and public.get('remaining'):
+        return f"Retour au départ · {public['remaining']:.0f} m"
+    return dict(reached='Revenu au départ — attend un ordre', nearest='Au plus près de son départ',
+                unreachable='Départ inaccessible — attend un ordre').get(status)
+
+
 class Explorer:
+    # robot id -> (x, y) of the common frame it started from (remember_home, home); replaced
+    # at each change, never changed in place
+    homes = {}
     absent = {}               # robot id -> seconds without a scan (absent_robots); replaced at each plan
 
     def __init__(self, workers, config=None):
@@ -1384,6 +1398,8 @@ class Explorer:
         hand come back to it."""
         if not self.tasks and not self.proxies:
             return False
+        for robot in (*self.tasks, *self.proxies):
+            self.remember_home(robot)
         for task in self.tasks.values():
             task.manual = task.step = None
         with self.lock:
@@ -1403,6 +1419,80 @@ class Explorer:
             self.ordered.add(robot)
         return done
 
+    # --- Back to the starting point ---------------------------------------
+    def worker_of(self, robot):
+        """The worker of a robot of ours, driven here or by its own Optimus; None for
+        any other."""
+        if robot in self.tasks:
+            return self.tasks[robot].worker
+        return self.proxies.get(robot)
+
+    def remember_home(self, robot):
+        """Before each order that sets a robot in motion: where it stands at the first
+        of them is its starting point."""
+        worker = self.worker_of(robot)
+        if worker is None or robot in self.homes or self.misplaced(worker):
+            return                # not placed beside the other robot yet: its pose says nothing of the common frame
+        pose = worker.pose
+        if pose:
+            self.homes = {**self.homes, robot: (round(float(pose[0]), 2), round(float(pose[1]), 2))}
+
+    def home_of(self, robot):
+        """Where a robot started from, as (x, y) of the common frame: where it stood when
+        it was first set in motion from here, else the first point of its trail. None
+        when neither is known."""
+        if robot in self.homes:
+            return self.homes[robot]
+        worker = self.worker_of(robot)
+        if worker is None or self.misplaced(worker):
+            return None
+        trail = getattr(worker, 'trail', None) or []
+        if not trail:
+            return None
+        return (float(trail[0][0]), float(trail[0][1]))
+
+    def home(self, robot=None):
+        """Send one robot, or every robot of ours when none is named, back to where it
+        started from; it stays there, as after any `goto`. At the end of an exploration
+        the robots then see again, from the same place, what they saw first: the maps of
+        the way out and of the way back can be compared. True when a robot took the order."""
+        names = [robot] if robot is not None else [*self.tasks, *self.proxies]
+        done = False
+        for name in names:
+            point = self.home_of(name)
+            if point is None:
+                continue
+            self.homes = {name: point, **self.homes}     # the start of its trail, from now on
+            if self.goto(name, *point):
+                done = True
+        return done
+
+    def level_at(self, x, y, fallback=0.0):
+        """The height of the ground at (x, y) on the last map; `fallback` off the map."""
+        grid = self.grid
+        if grid is not None:
+            i, j = grid.index(x, y)
+            if grid.inside(i, j) and not np.isnan(grid.terrain[i, j]):
+                return float(grid.terrain[i, j])
+        return fallback
+
+    def with_homes(self, tasks):
+        """For the page: each robot's starting point, and the words for a robot that is
+        on its way back to it (a point given by hand that is its starting point)."""
+        for robot, public in tasks.items():
+            home = self.home_of(robot)
+            if home is None:
+                continue
+            worker = self.worker_of(robot)
+            pose = worker.pose if worker is not None else None
+            level = self.level_at(home[0], home[1], pose[2] if pose else 0.0)
+            public['home'] = [round(home[0], 2), round(home[1], 2), round(level, 2)]
+            target = public.get('manual')
+            public['homing'] = bool(target) and math.hypot(target[0]-home[0], target[1]-home[1]) < HOME_SAME_M
+            text = home_text(public) if public['homing'] else None
+            if text:
+                public['text'] = text
+
     def stop(self):
         """Everything stops, the robots sent somewhere by hand too."""
         with self.lock:
@@ -1421,18 +1511,16 @@ class Explorer:
         fleet is exploring or not. It goes to the cell it can reach that is closest to
         that point (the point itself may lie in a wall, or in what is not mapped yet),
         then stays there. False for a robot this program may not drive."""
-        if robot in self.proxies and math.isfinite(x) and math.isfinite(y):
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return False
+        self.remember_home(robot)
+        if robot in self.proxies:
             return self.pass_on(robot, 'goto', x=x, y=y)
         task = self.tasks.get(robot)
-        if task is None or not (math.isfinite(x) and math.isfinite(y)):
+        if task is None:
             return False
-        grid, pose, z = self.grid, task.worker.pose, None
-        if grid is not None:
-            i, j = grid.index(x, y)
-            if grid.inside(i, j) and not np.isnan(grid.terrain[i, j]):
-                z = float(grid.terrain[i, j])
-        if z is None:
-            z = pose[2] if pose else 0.0
+        pose = task.worker.pose
+        z = self.level_at(x, y, pose[2] if pose else 0.0)
         # goal: the cell being driven to, as (x, y); best: (closest approach, robot time
         # it was reached); held: why the robot now stays put, once it does.
         task.step = None
@@ -1463,6 +1551,7 @@ class Explorer:
     def explore(self, robot):
         """Exploration for one robot. The others carry on with what they were doing: if
         the fleet was not exploring, they stay where they are (`park`)."""
+        self.remember_home(robot)
         if robot in self.proxies:
             return self.pass_on(robot, 'explore')      # the others are not touched
         task = self.tasks.get(robot)
@@ -1495,6 +1584,7 @@ class Explorer:
             return False
         if abs(distance_m) < 0.01 and abs(turn_deg) < 0.5:
             return False
+        self.remember_home(robot)
         parts = []
         if abs(turn_deg) >= 0.5:
             parts.append(f"Tourne de {abs(turn_deg):.0f}° à {'gauche' if turn_deg > 0 else 'droite'}")
@@ -2174,6 +2264,7 @@ class Explorer:
         for robot, worker in self.proxies.items():
             summary['robots'][robot] = worker.task_status()
             remote = remote or bool(summary['robots'][robot].get('busy'))
+        self.with_homes(summary['robots'])
         summary['active'] = self.active
         summary['plan_ms'] = self.plan_ms
         summary['plan_cpu_ms'] = self.plan_cpu_ms

@@ -246,6 +246,15 @@ jusqu'où va le vrai terrain, alors ce qui n'a jamais été vu ne compte qu'à m
 de ce qui l'a été (`rim_m`) et dans les poches que le terrain vu entoure. Les zones de
 frontière n'y reçoivent pas d'importance : l'exploration elle-même ne change pas.
 
+Dans ce cas la page ne pose rien sur la carte : c'est le sol libre lui-même qui prend la
+couleur, cellule par cellule, dans la vue « Exploration » — bleu là où un robot vient de
+regarder, puis violet et rouge sombre à mesure qu'il se réchauffe (`HEAT_RGB` de
+`viewer/web/cloud_renderer.js`, `warmMesh` de `app.js`). Les obstacles, les pentes et les
+frontières gardent leurs couleurs et restent au-dessus ; ce qui n'a jamais été vu reste
+noir (la frontière le montre déjà). Le bouton « Chaleur » de la légende l'éteint. Une scène
+avec `"sectors"` garde son image posée sur le terrain : ce qui reste à identifier y est
+au-delà de la carte.
+
 **La carte de ce qui est connu.** Une zone `known` sans carte, c'est seulement « rien
 à explorer ici » : les robots n'y verraient pas leur chemin au-delà de la portée de
 leur LiDAR. L'explorateur demande donc cette carte à la première source qui sait la

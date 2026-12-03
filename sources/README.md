@@ -154,6 +154,14 @@ La même scène, où la page conduit les deux robots : un robot choisi, puis **E
   Tant qu'il n'est pas placé par `beside`, il ne roule pas (« Pas encore placé à côté de
   l'autre robot ») ; si son odométrie repart de zéro, il s'arrête (« Odométrie relancée,
   repère perdu ») : le reposer à côté de l'autre et relancer cet Optimus.
+- **Retour au départ** (bouton du bas pour tous les robots, ou dans la barre du robot
+  choisi ; `{"action": "home"}`, avec ou sans `"robot"`) : chaque robot repart vers
+  l'endroit où il se tenait à son premier ordre de mouvement donné d'ici (à défaut, le
+  début de sa trace), marqué d'une petite maison sur la carte, et y reste. Pour le robot
+  `remote`, c'est un `goto` vers ce point, passé à son Optimus. En fin d'exploration, les
+  robots revoient ainsi du même endroit ce qu'ils ont vu au début : c'est là que les
+  cartes de l'aller et du retour se comparent. Avec `"patrol": true` un robot ne s'arrête
+  jamais seul : c'est ce bouton, ou « Arrêter », qui met fin à sa ronde.
 - **Ce que ce montage ne fait pas.** Seul, il laisse le robot `remote` explorer sur sa
   propre carte : son Optimus ne connaît pas celle de l'autre robot (la section suivante
   la lui donne). Un ordre passé tient si cette machine s'éteint ou perd

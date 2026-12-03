@@ -319,12 +319,31 @@ class PassedOnOrderTests(unittest.TestCase):
                                          (there, 'park', 'far'), (there, 'explore', 'far')])
         # What the robot does comes back from its Optimus, for the page.
         status = explorer.status()
-        self.assertEqual(status['robots']['near'], dict(self.doing, busy=True))
+        near = dict(status['robots']['near'])
+        near.pop('home', None)                                        # its starting point, once its pose is known
+        near.pop('homing', None)
+        self.assertEqual(near, dict(self.doing, busy=True))
         self.assertTrue(status['driving'])
         self.assertTrue(explorer.stop())
         self.assertEqual(self.orders()[-1], (there, 'park', 'far'))
         self.assertFalse(remote.task_status()['busy'])                # stopped, until its Optimus says more
         self.assertFalse(explorer.step('near', distance_m=0.5))       # not offered from here
+
+    def test_home_is_passed_on_as_the_point_the_robot_started_from(self):
+        explorer, remote = self.explorer(command=True)
+        deadline = time.monotonic()+5.0
+        while remote.pose is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(explorer.explore('near'))                    # first order: it stands at (1, 2)
+        self.assertTrue(explorer.home('near'))
+        self.assertEqual(self.posted[-1][1], dict(action='goto', robot='far', x=1.0, y=2.0))
+        near = explorer.status()['robots']['near']
+        self.assertEqual((near['home'][:2], near['homing']), ([1.0, 2.0], False))   # it is said to head for (3, 4)
+        self.doing.update(manual=[1.0, 2.0, 0.0])                    # its Optimus now says it heads for that point
+        deadline = time.monotonic()+5.0
+        while not explorer.status()['robots']['near'].get('homing') and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(explorer.status()['robots']['near']['text'], 'Retour au départ · 3 m')
 
     def test_a_refusal_is_reported_and_closing_stops_what_was_set_in_motion(self):
         explorer, remote = self.explorer(command=True)
@@ -444,6 +463,18 @@ class OutOfPlaceTests(unittest.TestCase):
         self.assertEqual(self.reason({}), 'unplaced')
         self.assertIsNone(self.reason(dict(scout=0)))
         self.assertEqual(self.reason(dict(scout=0), restarts=1), 'lost')
+
+    def test_a_robot_gets_its_starting_point_only_once_placed(self):
+        config = dict(id='scout', beside=dict(robot='patrol', offset=[0, 1, 0]))
+        worker = SimpleNamespace(config=config, odometry_restarts=0, pose=[5.0, 6.0, 0.0, 0.0], trail=[[5.0, 6.0, 0.0]])
+        fleet = Explorer.__new__(Explorer)
+        fleet.tasks, fleet.proxies, fleet.placed = dict(scout=SimpleNamespace(worker=worker)), {}, {}
+        fleet.remember_home('scout')                  # its pose is still in its own frame
+        self.assertIsNone(fleet.home_of('scout'))
+        fleet.placed = dict(scout=0)
+        worker.pose = [1.0, 2.0, 0.0, 0.0]            # the same place, in the common frame now
+        fleet.remember_home('scout')
+        self.assertEqual(fleet.home_of('scout'), (1.0, 2.0))
 
     def test_a_worker_counts_the_restarts_of_its_odometry(self):
         worker = RobotWorker(dict(ROBOT), None)

@@ -333,7 +333,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """/api/explore {"action": "start" | "stop" | "reset"}, {"action": "goto", "robot": id, "x": m, "y": m},
-        {"action": "release" | "explore" | "park", "robot": id}, /api/scene {"scene": "live" | "irl" | "demo" | "camp" | "front"} and
+        {"action": "release" | "explore" | "park", "robot": id}, {"action": "home"} with or without "robot",
+        /api/scene {"scene": "live" | "irl" | "demo" | "camp" | "front"} and
         /api/semantic {"robot": id, "since": revision the page has}.
         Only from the machine that runs the viewer, or from an operator's address."""
         path = self.path.split('?')[0]
@@ -374,6 +375,12 @@ class Handler(BaseHTTPRequestHandler):
                     action = functools.partial(EXPLORER.goto, robot, float(body['x']), float(body['y']))
                 else:
                     action = functools.partial(getattr(EXPLORER, body['action']), robot)
+            elif body.get('action') == 'home':
+                # Back to where it started from: one robot, or every robot when none is named.
+                robot = body.get('robot')
+                if robot is not None and not isinstance(robot, str):
+                    raise ValueError(robot)
+                action = functools.partial(EXPLORER.home, robot)
             else:
                 explorer = EXPLORER
                 action = {'start': explorer.start, 'stop': explorer.stop, 'reset': explorer.reset}[body.get('action')]

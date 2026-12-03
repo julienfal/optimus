@@ -13,6 +13,25 @@ const ACCENT = '#ff4d5e';
 const TRAVERSE_RGB = [[0, 0, 0], [30, 70, 80], [56, 60, 72], [198, 205, 214], [216, 148, 66],
                       [140, 228, 240], [104, 88, 178], [96, 128, 62]];
 
+// Heat of the ground in the exploration view (app.js: warmMesh). A free cell that carries
+// one is drawn as class HEAT_BASE + level, a cell too close to an obstacle as
+// HEAT_BASE + HEAT_LEVELS + level: level 0 for ground a robot is looking at, the last
+// one for ground nobody has looked at for long. From the blue of what has just been seen
+// to a dark wine red: dark enough for the obstacles and the frontiers to stay on top.
+const HEAT_BASE = 8, HEAT_LEVELS = 32;
+const HEAT_RGB = [[40, 112, 188], [66, 84, 168], [112, 60, 132], [132, 46, 64]];
+function heatRGB(t) {
+  const x = Math.max(0, Math.min(1, t)) * 3, i = Math.min(2, Math.floor(x)), w = x - i;
+  return HEAT_RGB[i].map((v, k) => v * (1 - w) + HEAT_RGB[i + 1][k] * w);
+}
+// The colour of a class of the exploration map, heat included.
+function traverseRGB(kind) {
+  if (kind < HEAT_BASE) return TRAVERSE_RGB[kind] || TRAVERSE_RGB[1];
+  const close = kind >= HEAT_BASE + HEAT_LEVELS, level = kind - HEAT_BASE - (close ? HEAT_LEVELS : 0);
+  const warm = heatRGB(level / (HEAT_LEVELS - 1));
+  return close ? warm.map((v, k) => (v + TRAVERSE_RGB[2][k]) / 2) : warm;
+}
+
 function hexRGB(hex) { return hex.match(/[a-f\d]{2}/gi).map(v => parseInt(v, 16)); }
 
 function heightColor(t) {
@@ -148,9 +167,15 @@ class CloudRenderer {
         gl_Position.z += .0004;   // just behind the points lying on it
         vZ = aVertex.z; vShade = aVertex.w;
       }`;
-    const terrainFragment = `${this.derivatives ? '#extension GL_OES_standard_derivatives : enable\n' : ''}precision mediump float;
+    // highp where the device has it: a class up to 71 and the shade share one number.
+    const terrainFragment = `${this.derivatives ? '#extension GL_OES_standard_derivatives : enable\n' : ''}
+      #ifdef GL_FRAGMENT_PRECISION_HIGH
+      precision highp float;
+      #else
+      precision mediump float;
+      #endif
       varying float vZ, vShade, vFog;
-      uniform vec3 uRamp[4], uTraverse[6];
+      uniform vec3 uRamp[4], uTraverse[8], uHeat[4];
       uniform vec2 uHeight;
       uniform float uContour, uKind;
       vec3 ramp(float z, vec2 range) {
@@ -161,9 +186,21 @@ class CloudRenderer {
         if (uKind > .5) {
           // Exploration map: one colour per traversability class, lit by the relief.
           float cls = floor(vShade + .001), shade = clamp((vShade - cls - .01) / .98, 0., 1.);
-          vec3 c = cls < 1.5 ? uTraverse[1] : cls < 2.5 ? uTraverse[2] : cls < 3.5 ? uTraverse[3] : cls < 4.5 ? uTraverse[4] : uTraverse[5];
-          float light = cls > 4.5 ? 1. : .55 + .6 * shade;
-          gl_FragColor = vec4(c * light * (1. - (cls > 4.5 ? .25 : .6) * vFog), 1.);
+          vec3 c;
+          if (cls > ${HEAT_BASE - .5}) {
+            // Free ground with its heat: the floor itself takes the colour, nothing is laid over the map.
+            float close = step(${HEAT_BASE + HEAT_LEVELS - .5}, cls);
+            float t = (cls - ${HEAT_BASE}. - ${HEAT_LEVELS}. * close) / ${HEAT_LEVELS - 1}. * 3.;
+            c = t < 1. ? mix(uHeat[0], uHeat[1], t) : t < 2. ? mix(uHeat[1], uHeat[2], t - 1.) : mix(uHeat[2], uHeat[3], t - 2.);
+            c = mix(c, uTraverse[2], .5 * close);
+            cls = 1.;
+          } else {
+            c = cls < 1.5 ? uTraverse[1] : cls < 2.5 ? uTraverse[2] : cls < 3.5 ? uTraverse[3] : cls < 4.5 ? uTraverse[4]
+              : cls < 5.5 ? uTraverse[5] : cls < 6.5 ? uTraverse[6] : uTraverse[7];
+          }
+          bool frontier = cls > 4.5 && cls < 5.5;
+          float light = frontier ? 1. : .55 + .6 * shade;
+          gl_FragColor = vec4(c * light * (1. - (frontier ? .25 : .6) * vFog), 1.);
           return;
         }
         vec3 color = ramp(vZ, uHeight) * (.38 + .78 * vShade);
@@ -194,7 +231,7 @@ class CloudRenderer {
     this.points = link(vertex, fragment, [...common, 'Robot', 'Class', 'TraceColor', 'Hide', 'Size', 'Mode',
       'Live', 'Trace', 'NoTrace', 'Packed', 'Alpha', 'Round']);
     this.points.attribute = gl.getAttribLocation(this.points.program, 'aPoint');
-    this.terrain = link(terrainVertex, terrainFragment, [...common, 'Contour', 'Kind', 'Traverse']);
+    this.terrain = link(terrainVertex, terrainFragment, [...common, 'Contour', 'Kind', 'Traverse', 'Heat']);
     this.terrain.attribute = gl.getAttribLocation(this.terrain.program, 'aVertex');
   }
 
@@ -239,6 +276,7 @@ class CloudRenderer {
       gl.useProgram(t.program); this.camera(t.uniforms, options);
       gl.uniform1f(t.uniforms.Contour, options.contour);
       gl.uniform3fv(t.uniforms.Traverse, new Float32Array(TRAVERSE_RGB.flat().map(v => v / 255)));
+      gl.uniform3fv(t.uniforms.Heat, new Float32Array(HEAT_RGB.flat().map(v => v / 255)));
       for (const terrain of terrains) {
         if (!terrain.mesh?.length) continue;
         gl.uniform1f(t.uniforms.Kind, terrain.classes ? 1 : 0);
