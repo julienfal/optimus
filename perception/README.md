@@ -136,6 +136,22 @@ Une `SpatialCache` par robot, mise à jour à chaque scan par `update()`.
   Sans sol sous la colonne ni autour, la hauteur se mesure maintenant depuis le sol vu
   autour du capteur (`floor_around` : médiane sur 4,5 m). Ce qui était bas reste, comme
   avant (`test_low_thing_in_the_blind_disc_is_not_cleared_by_rays_that_pass_over_it`).
+- **Ce qui était bas, près du robot** (moins de 0,35 m de haut, à moins de 3 m) : jamais
+  effacé jusque-là, même regardé (4 déc. 2026, une colonne à 2,2 m du Scout : tranches
+  0,10-0,35 m, plus aucun retour depuis 86 s, regardée à l'instant). L'image de profondeur
+  ne peut pas en juger (un pixel fait 1° : le rayon pris pour celui qui vise l'objet passe
+  au-dessus) ; ce sont donc les rayons eux-mêmes qui jugent (`rays_through`). Un rayon qui
+  entre au milieu de la colonne entre le bas de la tranche la plus basse tenue et la
+  hauteur moyenne de ce qui y a été trouvé se serait arrêté sur l'objet ; si son retour est
+  au-delà de la colonne (0,1 m après son bord), l'objet n'y est plus. Deux tels rayons dans
+  un scan, aucun retour dans les tranches depuis 4 scans : l'évidence baisse de 2, comme
+  pour ce qui est haut. Plus haut, le rayon passe au-dessus et ne prouve rien ; plus bas,
+  il peut passer sous une lisse. Un rayon de cette hauteur qui s'arrête dans la colonne ou
+  juste devant, ailleurs que sur le sol, bloque l'effacement. Là où aucun rayon ne passe
+  assez bas, rien n'est prouvé et la trace reste : sous l'anneau le plus bas du Patrol,
+  une tranche de 0,10-0,20 m n'est vue qu'à partir de 2 m. Simulation (un VLP-16 à 0,74 m,
+  300 objets de 0,3 m posés entre 1,2 et 2,9 m puis retirés) : 204 colonnes sur 210
+  restaient après 5 s, 107 maintenant ; 0,5 à 1,4 ms de plus par scan sur le portable.
 - **Vu à travers** : seules les colonnes qui ont une évidence sont visitées (l'ensemble
   `standing`), et non plus toutes celles d'un carré de 60 m de côté à chaque scan
   (58 000 recherches avec des cases de 25 cm, 231 000 avec des cases de 12,5 cm).

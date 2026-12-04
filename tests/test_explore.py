@@ -432,9 +432,11 @@ class ObstacleTests(unittest.TestCase):
     def tearDown(self):
         self.cache.close()
 
-    def feed(self, extra, stamp):
-        points = np.vstack((self.floor, extra)) if len(extra) else self.floor
-        ground = np.r_[np.ones(len(self.floor), dtype=bool), np.zeros(len(extra), dtype=bool)]
+    def feed(self, extra, stamp, landed=()):
+        """One scan: the floor rings, `extra` (not ground) and `landed` (more floor returns)."""
+        floor = np.vstack((self.floor, landed)) if len(landed) else self.floor
+        points = np.vstack((floor, extra)) if len(extra) else floor
+        ground = np.r_[np.ones(len(floor), dtype=bool), np.zeros(len(extra), dtype=bool)]
         self.cache.update(points, points-self.origin, ground, np.eye(3), self.origin, stamp)
 
     def column(self, rows, x, y, value):
@@ -487,9 +489,10 @@ class ObstacleTests(unittest.TestCase):
     def test_low_thing_in_the_blind_disc_is_not_cleared_by_rays_that_pass_over_it(self):
         """A box 0.3 m high, 1.5 m from a robot that has not moved, then no return from it
         and returns behind it on its line of sight (a ray that skims its top and lands on a
-        shiny floor): it stays. Only what stood high is cleared by being seen through."""
+        shiny floor): it stays. What stood low is only cleared by rays that pass where it
+        stood, under the mean height of what was found (the tests below)."""
         box = np.array([[1.5+dx, 0.1, z] for dx in (-.05, .05) for z in np.arange(.12, .30, .02)])
-        aim = np.array([1.5, 0.1, box[:, 2].mean()])-self.origin
+        aim = np.array([1.5, 0.1, box[:, 2].max()+0.03])-self.origin
         behind = np.array([self.origin+aim*stretch for stretch in (1.45, 1.5, 1.55)])
         for index in range(15):
             self.feed(box, index*.2)
@@ -497,6 +500,57 @@ class ObstacleTests(unittest.TestCase):
         for index in range(15, 30):
             self.feed(behind, index*.2)
         self.assertNotEqual(self.stays(1.5, 0.1), 0)
+
+    # A low thing in one column, 1.6 m from a robot that has not moved (blind disc).
+    LOW = (1.625, 0.125)
+
+    def low_thing(self, bottom=0.12, top=0.30):
+        x, y = self.LOW
+        return np.array([[x+dx, y, z] for dx in (-.03, .03) for z in np.arange(bottom, top, .02)])
+
+    def rays_entering(self, heights, stop=None):
+        """Returns of rays that enter the middle of the LOW column at `heights`: where they
+        land on the floor, or at the horizontal range `stop` on their way."""
+        x, y = self.LOW
+        reach, inner = math.hypot(x, y), 0.4*CELL
+        points = []
+        for height in heights:
+            for turn in (-0.01, 0.0, 0.01):
+                azimuth = math.atan2(y, x)+turn
+                slope = (height-self.origin[2])/(reach-inner)
+                distance = -self.origin[2]/slope if stop is None else stop
+                points.append([distance*math.cos(azimuth), distance*math.sin(azimuth), self.origin[2]+slope*distance])
+        return np.array(points)
+
+    def leave_low_thing(self, thing, **rays):
+        for index in range(15):                               # 3 s: it is there to stay
+            self.feed(thing, index*.2)
+        self.assertNotEqual(self.stays(*self.LOW), 0)
+        for index in range(15, 30):
+            self.feed(rays.get('extra', ()), index*.2, rays.get('landed', ()))
+        return self.stays(*self.LOW)
+
+    def test_low_thing_in_the_blind_disc_fades_once_rays_pass_where_it_stood(self):
+        """A box 0.3 m high that has left: rays now enter its column under the mean height
+        of what was found there and land on the floor behind. Before, nothing low was ever
+        cleared within 3 m of the sensor, even looked at (4 Dec 2026)."""
+        self.assertEqual(self.leave_low_thing(self.low_thing(), landed=self.rays_entering((0.17, 0.18, 0.19))), 0)
+
+    def test_low_thing_stays_under_rays_that_pass_over_it_or_under_it(self):
+        over = self.rays_entering((0.26, 0.30, 0.34))
+        self.assertNotEqual(self.leave_low_thing(self.low_thing(), landed=over), 0)
+        self.cache.close()
+        self.cache = SpatialCache(dict(history_max_scans=30, history_seconds=1e6))
+        # A rail from 0.20 to 0.30 m: the rays that pass under it prove nothing.
+        under = self.rays_entering((0.16, 0.17, 0.18))
+        self.assertNotEqual(self.leave_low_thing(self.low_thing(0.20, 0.30), landed=under), 0)
+
+    def test_low_thing_stays_while_a_ray_still_stops_on_it(self):
+        """Its returns fall in the column next door this time: one ray stops just in front."""
+        reach = math.hypot(*self.LOW)
+        stopped = self.rays_entering((0.18,), stop=reach-0.15)
+        landed = self.rays_entering((0.17, 0.19))
+        self.assertNotEqual(self.leave_low_thing(self.low_thing(), extra=stopped, landed=landed), 0)
 
     def test_passer_by_is_seen_at_once_but_never_written_on_the_shared_map(self):
         for index in range(12):

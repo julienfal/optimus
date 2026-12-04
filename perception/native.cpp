@@ -628,6 +628,76 @@ static void update_slices(Elevation& cell, const ColumnSum& sum, float now, uint
     cell.slice_hit = frame;
     cell.slice_through = 0;
 }
+// The rays of a scan by direction, for rays_through: where each return lies seen from the
+// sensor (horizontal range, slope of the ray) and whether it is ground.
+struct Ray { float azimuth, range, slope; bool ground; };
+constexpr int kRayBins = 720;                  // half a degree
+struct Rays {
+    std::vector<Ray> rays;                     // bin after bin
+    std::array<int, kRayBins+1> first;         // rays[first[b]] .. rays[first[b+1]-1]: bin b
+    bool built = false;
+};
+static int ray_bin(double azimuth) {
+    int bin = int(std::floor((azimuth+kPi)*kRayBins/(2*kPi)));
+    return ((bin % kRayBins)+kRayBins) % kRayBins;
+}
+static void build_rays(Rays& out, const double* points, int count, const uint8_t* ground,
+                       const double* origin) {
+    out.built = true;
+    out.first.fill(0);
+    std::vector<Ray> all;
+    std::vector<int> bins;
+    all.reserve(size_t(count));
+    bins.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        double dx = points[3*i]-origin[0], dy = points[3*i+1]-origin[1];
+        double range = std::hypot(dx, dy);
+        if (!(range > 0.3)) continue;          // NaN too
+        double azimuth = std::atan2(dy, dx);
+        all.push_back({float(azimuth), float(range), float((points[3*i+2]-origin[2])/range), ground[i] != 0});
+        bins.push_back(ray_bin(azimuth));
+        ++out.first[size_t(bins.back())+1];
+    }
+    for (int b = 0; b < kRayBins; ++b) out.first[size_t(b)+1] += out.first[size_t(b)];
+    std::vector<int> next(out.first.begin(), out.first.end()-1);
+    out.rays.resize(all.size());
+    for (size_t i = 0; i < all.size(); ++i) out.rays[size_t(next[size_t(bins[i])]++)] = all[i];
+}
+// What stood low inside the blind disc (under kSeenOverM) is not judged on the depth
+// image: a pixel is 1 degree, the ray taken for the one aimed at it passes over it. It is
+// judged on the rays themselves. A ray that enters the middle of the column (px, py)
+// between `lowest` and `highest` (the lowest slice that holds something, the mean height of
+// what was found) would have stopped on what stood there; if its return lies clearly
+// beyond the column, nothing stands there any more. Higher, it passes over; lower, it may
+// pass under (a rail). → the number of such rays, or -1 when one of them stops in the
+// column or just in front of it on something that is not ground (it is still there, or its
+// returns fell in the column next door this time).
+// Where no ray passes that low (closer than 2 m for a slice of 0.10-0.20 m under the
+// Patrol's lowest ring) nothing is ever proved, and the trace stays, as before.
+constexpr int kThroughRays = 2;
+constexpr double kThroughBeyondM = 0.1;        // past the far side of the column by this much
+static int rays_through(const Rays& rays, const double* origin, double px, double py,
+                        double size, double lowest, double highest) {
+    double ex = px-origin[0], ey = py-origin[1];
+    double reach = std::hypot(ex, ey), inner = 0.4*size;
+    if (reach < 2*size) return 0;
+    double centre = std::atan2(ey, ex), half = std::atan2(inner, reach);
+    int from = int(std::floor((centre-half+kPi)*kRayBins/(2*kPi)));
+    int to = int(std::floor((centre+half+kPi)*kRayBins/(2*kPi)));
+    int through = 0;
+    for (int b = from; b <= to; ++b) {
+        size_t bin = size_t(((b % kRayBins)+kRayBins) % kRayBins);
+        for (int i = rays.first[bin]; i < rays.first[bin+1]; ++i) {
+            const Ray& ray = rays.rays[size_t(i)];
+            if (std::abs(std::remainder(double(ray.azimuth)-centre, 2*kPi)) > half) continue;
+            double entry = origin[2]+double(ray.slope)*(reach-inner);
+            if (entry < lowest || entry > highest) continue;
+            if (ray.range >= reach+0.5*size+kThroughBeyondM) ++through;
+            else if (!ray.ground && ray.range > reach-size) return -1;
+        }
+    }
+    return through;
+}
 // One more look at a column with evidence and no return in this scan: true when the scan
 // clears it (seen through, see kQuietScans), counting the scans in a row in `through`.
 static bool clears(const Frame& frame, const double* point, uint8_t& through, uint64_t hit,
@@ -739,6 +809,7 @@ static void update_elevation(Cache& cache, const double* points, int count, cons
     int reach = int(kSeeThroughM/size);
     float floor_near = NAN;            // floor_around the sensor, looked up at the first need
     bool floor_looked_up = false;
+    Rays rays;                         // the rays of this scan by direction, at the first need
     for (auto it = cache.standing.begin(); it != cache.standing.end();) {
         int64_t key = *it;
         auto found = cache.elevation.find(key);
@@ -770,16 +841,29 @@ static void update_elevation(Cache& cache, const double* points, int count, cons
         // (six such columns behind the parked Patrol closed its way out, 4 Dec 2026).
         point[2] = cell.slice_body;
         bool checkable = !blind;
+        float base = NAN;
         if (sliced && blind && !std::isnan(cell.slice_body)) {
-            float base = slice_base(cache, key, cell.ground);
+            base = slice_base(cache, key, cell.ground);
             if (std::isnan(base)) {
                 if (!floor_looked_up) { floor_near = floor_around(cache, cx, cy); floor_looked_up = true; }
                 base = floor_near;
             }
             checkable = cell.slice_body-base >= kSeenOverM;
         }
-        if (sliced && checkable && !std::isnan(cell.slice_body) && !(sum && sum->sliced)
-            && clears(frame, point, cell.slice_through, cell.slice_hit, cache.frame, blind)) {
+        bool untouched = !(sum && sum->sliced);
+        bool gone = false;
+        if (sliced && checkable && !std::isnan(cell.slice_body) && untouched) {
+            gone = clears(frame, point, cell.slice_through, cell.slice_hit, cache.frame, blind);
+        } else if (sliced && blind && !std::isnan(base) && untouched
+                   && cache.frame-cell.slice_hit >= kQuietScans) {
+            // What stood low, inside the blind disc: the rays themselves (rays_through).
+            if (!rays.built) build_rays(rays, points, count, ground, origin);
+            int lowest = 0;
+            while (lowest < kSlices-1 && cell.slice_live[lowest] <= 0 && cell.slice_stay[lowest] <= 0) ++lowest;
+            gone = rays_through(rays, origin, point[0], point[1], size, double(base)+kSliceEdges[lowest],
+                                cell.slice_body) >= kThroughRays;
+        }
+        if (gone) {
             for (int k = 0; k < kSlices; ++k) {
                 cell.slice_live[k] = int8_t(std::max(0, cell.slice_live[k]-2));
                 cell.slice_stay[k] = int8_t(std::max(0, cell.slice_stay[k]-2));
