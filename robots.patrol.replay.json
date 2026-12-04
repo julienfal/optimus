@@ -1,0 +1,20 @@
+{
+  "extends": "robots.patrol.json",
+  "host": "127.0.0.1",
+  "port": 8095,
+  "label": "Patrol (rejeu)",
+  "title": "Le Patrol rejoué depuis un enregistrement (scripts/replay_optimus.sh) : rien n'est commandé",
+  "robots": [
+    {
+      "id": "patrol",
+      "name": "Patrol · VLP-16 (rejeu)",
+      "cmd_vel_topic": null,
+      "steer_at_rest": false,
+      "explore": false,
+      "scan_age_max_s": null
+    }
+  ],
+  "exploration": {
+    "patrol": false
+  }
+}

@@ -95,7 +95,7 @@ physiques), `robots.fusion.json` (la carte commune du Patrol et du Scout), `robo
 avec des robots voiture), `robots.camp.json` (démo 2, le bivouac), `robots.front.json`
 (démo 3, zone alliée et zone non identifiée), `robots.patrol.json`
 (le Patrol), `robots.patrol.duo.json` (le Patrol, plus la carte du Scout reçue du PC qui le
-conduit ; `"extends"` : la scène d'un autre fichier, les clés de celui-ci par-dessus), `bodies.json` (les gabarits des modèles de robots, ci-dessous), `run_local.sh`
+conduit ; `"extends"` : la scène d'un autre fichier, les clés de celui-ci par-dessus), `robots.patrol.replay.json` (le Patrol rejoué depuis un rosbag, sans rien commander et sans sauter de scan : `scripts/replay_optimus.sh` du dépôt du Patrol), `bodies.json` (les gabarits des modèles de robots, ci-dessous), `run_local.sh`
 et `start.sh` (lancement), `project.py` (chemins du projet et dépendances de `vendor/`).
 
 ## Comment ça marche
