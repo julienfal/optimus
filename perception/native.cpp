@@ -558,6 +558,26 @@ static void count_slices(ColumnSum& sum, double z, double sensor_z) {
     ++sum.sliced;
     sum.slice_z += z;
 }
+// The floor around the sensor: the median of the ground known on a lattice of kFloorStepM
+// within kFloorReachM of the column (cx, cy) it stands in; NaN with fewer than kFloorLeast
+// heights. For the columns of the blind disc with no ground within kSliceBaseM: a robot that
+// has not moved since its map began knows no ground closer than its lowest ring reaches
+// (2.76 m for the Patrol).
+constexpr double kFloorReachM = 4.5, kFloorStepM = 0.5;
+constexpr size_t kFloorLeast = 8;
+static float floor_around(const Cache& cache, int cx, int cy) {
+    int step = std::max(1, int(std::lround(kFloorStepM/cache.elevation_cell)));
+    int reach = step*int(kFloorReachM/kFloorStepM);
+    std::vector<float> heights;
+    for (int dx = -reach; dx <= reach; dx += step) for (int dy = -reach; dy <= reach; dy += step) {
+        auto found = cache.elevation.find((int64_t(cx+dx) << 32) ^ (int64_t(cy+dy) & 0xffffffffLL));
+        if (found == cache.elevation.end() || found->second.weight < 1 || std::isnan(found->second.ground)) continue;
+        heights.push_back(found->second.ground);
+    }
+    if (heights.size() < kFloorLeast) return NAN;
+    std::nth_element(heights.begin(), heights.begin()+heights.size()/2, heights.end());
+    return heights[heights.size()/2];
+}
 static bool has_slices(const Elevation& cell) {
     for (int k = 0; k < kSlices; ++k) if (cell.slice_live[k] > 0 || cell.slice_stay[k] > 0) return true;
     return false;
@@ -717,6 +737,8 @@ static void update_elevation(Cache& cache, const double* points, int count, cons
     // without any return in this scan fades when a ray crosses its place and
     // lands clearly farther. Only the columns that hold evidence are visited.
     int reach = int(kSeeThroughM/size);
+    float floor_near = NAN;            // floor_around the sensor, looked up at the first need
+    bool floor_looked_up = false;
     for (auto it = cache.standing.begin(); it != cache.standing.end();) {
         int64_t key = *it;
         auto found = cache.elevation.find(key);
@@ -742,11 +764,18 @@ static void update_elevation(Cache& cache, const double* points, int count, cons
         }
         // Within kBlindM only for what stood high: the ray aimed at something low passes
         // over it and lands on the floor behind (a pixel of the depth image is 1 degree:
-        // 5 cm at 3 m), which proves nothing.
+        // 5 cm at 3 m), which proves nothing. With no ground known under it nor around
+        // it, "high" is measured from the floor around the sensor: without that, whoever
+        // had stood 2 s beside a robot that had not moved yet stayed on its map for good
+        // (six such columns behind the parked Patrol closed its way out, 4 Dec 2026).
         point[2] = cell.slice_body;
         bool checkable = !blind;
         if (sliced && blind && !std::isnan(cell.slice_body)) {
             float base = slice_base(cache, key, cell.ground);
+            if (std::isnan(base)) {
+                if (!floor_looked_up) { floor_near = floor_around(cache, cx, cy); floor_looked_up = true; }
+                base = floor_near;
+            }
             checkable = cell.slice_body-base >= kSeenOverM;
         }
         if (sliced && checkable && !std::isnan(cell.slice_body) && !(sum && sum->sliced)

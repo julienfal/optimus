@@ -127,6 +127,15 @@ Une `SpatialCache` par robot, mise à jour à chaque scan par `update()`.
   ignorait tout sol pour ce qui reste et n'effaçait rien à moins de 3 m : une personne
   arrêtée 2 s devant le Patrol garé restait sur sa carte après son départ (simulé : 27
   cases 19 s après, 1 avec les deux règles ci-dessus).
+- **Robot qui n'a pas encore bougé** : dans son disque aveugle il ne connaît aucun sol
+  (le Patrol ne voit pas le sol à moins de 2,76 m), et « haut » ne se mesurait de rien :
+  ce qui s'y était tenu 2 s n'était plus jamais effacé par les tranches. Mesuré sur le
+  Patrol garé depuis son démarrage (4 déc. 2026) : six colonnes, toutes tranches, vieilles
+  de 169 s à 2 216 s, entre 0,9 et 1,5 m derrière lui ; elles ne laissaient que 0,26 m de
+  passage là où il lui en faut 0,45, devant 29 m² de sol libre : « Aucun passage ».
+  Sans sol sous la colonne ni autour, la hauteur se mesure maintenant depuis le sol vu
+  autour du capteur (`floor_around` : médiane sur 4,5 m). Ce qui était bas reste, comme
+  avant (`test_low_thing_in_the_blind_disc_is_not_cleared_by_rays_that_pass_over_it`).
 - **Vu à travers** : seules les colonnes qui ont une évidence sont visitées (l'ensemble
   `standing`), et non plus toutes celles d'un carré de 60 m de côté à chaque scan
   (58 000 recherches avec des cases de 25 cm, 231 000 avec des cases de 12,5 cm).

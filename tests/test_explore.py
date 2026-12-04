@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 from exploration import explore
 from exploration.explore import FREE, MARGIN, OBSTACLE, STEEP, FRONTIER
-from perception.native_backend import SpatialCache, dijkstra
+from perception.native_backend import SLICE_STAY_FIELD, SpatialCache, dijkstra
 
 CELL = 0.25
 
@@ -466,6 +466,37 @@ class ObstacleTests(unittest.TestCase):
         self.assertGreaterEqual(self.score(5.1, 0.1), 3)
         self.assertEqual(self.score(1.1, 0.1), 0)
         self.assertEqual(self.live(1.1, 0.1), 0)
+
+    def stays(self, x, y):
+        """The height slices where something stays (bit k for slice k)."""
+        return int(self.column(self.cache.columns(), x, y, SLICE_STAY_FIELD))
+
+    def test_bystander_fades_from_the_slices_of_a_robot_that_has_not_moved(self):
+        """No ground is known within the blind disc of a robot parked since its map began:
+        what stood there is measured from the floor seen around the sensor. Before, six
+        such columns behind the parked Patrol closed its way out for good (4 Dec 2026)."""
+        for index in range(15):                               # 3 s: both are there to stay
+            self.feed(np.vstack((self.body(5.1, 0.1), self.body(1.1, 0.1))), index*.2)
+        self.assertNotEqual(self.stays(5.1, 0.1), 0)
+        self.assertNotEqual(self.stays(1.1, 0.1), 0)         # someone standing 1 m away
+        for index in range(15, 23):
+            self.feed(self.body(5.1, 0.1), index*.2)          # they left; the post is still there
+        self.assertNotEqual(self.stays(5.1, 0.1), 0)
+        self.assertEqual(self.stays(1.1, 0.1), 0)
+
+    def test_low_thing_in_the_blind_disc_is_not_cleared_by_rays_that_pass_over_it(self):
+        """A box 0.3 m high, 1.5 m from a robot that has not moved, then no return from it
+        and returns behind it on its line of sight (a ray that skims its top and lands on a
+        shiny floor): it stays. Only what stood high is cleared by being seen through."""
+        box = np.array([[1.5+dx, 0.1, z] for dx in (-.05, .05) for z in np.arange(.12, .30, .02)])
+        aim = np.array([1.5, 0.1, box[:, 2].mean()])-self.origin
+        behind = np.array([self.origin+aim*stretch for stretch in (1.45, 1.5, 1.55)])
+        for index in range(15):
+            self.feed(box, index*.2)
+        self.assertNotEqual(self.stays(1.5, 0.1), 0)
+        for index in range(15, 30):
+            self.feed(behind, index*.2)
+        self.assertNotEqual(self.stays(1.5, 0.1), 0)
 
     def test_passer_by_is_seen_at_once_but_never_written_on_the_shared_map(self):
         for index in range(12):
