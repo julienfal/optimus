@@ -355,12 +355,22 @@ class PassedOnOrderTests(unittest.TestCase):
         explorer.close()
         self.assertEqual(self.orders(), [('http://robot:8090/api/explore', 'park', 'far')])
 
+    def test_a_map_wiped_here_is_wiped_where_it_is_built(self):
+        explorer, remote = self.explorer(command=True)
+        deadline = time.monotonic()+5.0
+        while not remote.trail and remote.pose is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.posted.clear()
+        self.assertTrue(explorer.reset())
+        self.assertEqual(self.orders(), [('http://robot:8090/api/explore', 'reset', 'far')])
+
     def test_nothing_is_ever_posted_without_the_scenes_leave(self):
         explorer, remote = self.explorer(command=False)
         self.assertFalse(explorer.status()['available'])
         self.assertFalse(explorer.start())
         self.assertFalse(explorer.goto('near', 3.0, 4.0))
         self.assertFalse(remote.order('explore'))
+        self.assertTrue(explorer.reset())                             # wipes the copy here, no more
         explorer.stop()
         explorer.close()
         self.assertEqual(self.posted, [])

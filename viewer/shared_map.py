@@ -263,11 +263,22 @@ class RemoteWorker(RobotWorker):
         """Its map belongs to the Optimus that builds it: never moved here."""
         self.note('carte distante : pas de recalage ici')
 
+    def reset_map(self):
+        """« Effacer la carte » clicked here. This robot's map and trail belong to the
+        Optimus that builds them: with `"command": true` that Optimus is asked to start its
+        own again (its "reset": every map it holds, and what it remembered of them). Without
+        it only the copy here is dropped, and the same map and trail come back with the
+        next answer."""
+        super().reset_map()
+        if self.can_order:
+            self.order('reset')
+
     def order(self, action, **details):
         """Pass an order on to the Optimus that drives this robot: 'explore', 'park',
-        'goto' (x, y: the common frame is this robot's own) or 'release'; the answer of
-        POST /api/explore there. False when this scene may not command the robot
-        (`"command": true`), or when that Optimus refuses or does not answer."""
+        'goto' (x, y: the common frame is this robot's own), 'release' or 'reset' (its
+        maps start again); the answer of POST /api/explore there. False when this scene may
+        not command the robot (`"command": true`), or when that Optimus refuses or does not
+        answer."""
         if not self.can_order:
             return False
         payload = dict(action=action, robot=self.remote_name, **details)

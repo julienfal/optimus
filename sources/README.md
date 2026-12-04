@@ -179,7 +179,10 @@ La même scène, où la page conduit les deux robots : un robot choisi, puis **E
   les contrôles sur le scan en direct ne quittent pas l'ordinateur de son LiDAR. Avec
   `"command": true`, les ordres donnés ici lui sont passés par son `POST /api/explore`
   (`explore`, `park`, `goto`, `release`), et ce qu'il en fait (état, trajet, objectif)
-  revient avec sa carte (`task` dans l'en-tête de `/api/shared/<id>`). Son Optimus doit
+  revient avec sa carte (`task` dans l'en-tête de `/api/shared/<id>`). **Effacer la carte**
+  lui est passé aussi (`reset`) : sa carte et son trajet vivent chez lui, et sans cela ils
+  reviendraient tels quels deux secondes après. Son `reset` efface toutes les cartes qu'il
+  tient ; une exploration active chez lui reprend d'elle-même sur la nouvelle carte. Son Optimus doit
   compter la machine d'ici parmi ses `OPTIMUS_OPERATORS`. Le point d'un `goto` est passé
   tel quel : le repère commun est celui de ce robot (pas d'`alignment` sur lui).
 - **L'autre robot** (`cmd_vel_topic`, `explore`) est conduit d'ici, sur la carte commune.
