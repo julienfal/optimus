@@ -113,6 +113,20 @@ class RouteTests(unittest.TestCase):
         self.assertIsNotNone(route)
         self.assertIn(REVERSE, {pose[3] for pose in route[1:]})
 
+    def test_the_escape_of_a_car_does_not_open_where_another_robot_stands(self):
+        """A car parked too close to an obstacle may cross the cells around it that are
+        only too close to one (car_cost), never those another robot stands on."""
+        grid = explore.Grid(0.25, 0, 0, (40, 40))
+        grid.cls = np.full(grid.shape, explore.MARGIN, dtype=np.uint8)
+        cost = np.zeros(grid.shape, dtype=np.float32)
+        closed = np.zeros(grid.shape, dtype=bool)
+        grid.stamp(closed, 6.0, 5.0, 1.0)                 # another robot, 1 m ahead of the car
+        opened = explore.car_cost(grid, cost, 5.0, 5.0, closed)
+        self.assertEqual(float(opened[closed].max()), 0.0)
+        self.assertEqual(float(opened[grid.index(4.5, 5.0)]), explore.CAR_ESCAPE_COST)
+        # Without the mask, as before: the cells of the other robot within reach are opened.
+        self.assertEqual(float(explore.car_cost(grid, cost, 5.0, 5.0)[closed].max()), explore.CAR_ESCAPE_COST)
+
     def test_no_route_through_a_wall(self):
         cost = open_ground(30, 20)
         cost[:, 60:64] = 0

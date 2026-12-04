@@ -398,14 +398,19 @@ def blocked_marks(hits, expiry, robot_id, stood):
     return marks
 
 
-def car_cost(grid, cost, x, y):
+def car_cost(grid, cost, x, y, closed=None):
     """Cost map for the route of a car-like robot standing at (x, y): the explorer's, with
     the cells around the robot opened when they are only too close to an obstacle. The
-    robot could not leave such a place otherwise (its own cell has no cost)."""
+    robot could not leave such a place otherwise (its own cell has no cost).
+    closed: the cells where another robot stands (a mask). They stay closed: before
+    4 Dec 2026 those too close to an obstacle were opened again with the rest, and the
+    route of a car parked within CAR_ESCAPE_M of another robot could cross its place."""
     near = np.zeros(grid.shape, dtype=bool)
     grid.stamp(near, x, y, CAR_ESCAPE_M)
     opened = cost.copy()
     opened[near & (grid.cls == MARGIN)] = CAR_ESCAPE_COST
+    if closed is not None:
+        opened[closed] = 0
     return opened
 
 
@@ -1815,6 +1820,7 @@ class Explorer:
                         gap_m = task.body['robot_radius_m']+(other['radius_m'] or config['robot_radius_m'])
                         grid.stamp(keep, other_pose[0], other_pose[1], gap_m, False)
                     cost[~keep] = 0
+                    entry['closed'] = ~keep
                 index = grid.index(pose[0], pose[1])
                 start = nearest_free(cost, index, int(1.5/cell)) if grid.inside(*index) else None
                 if start is not None:
@@ -1892,7 +1898,8 @@ class Explorer:
                 task.set_plan('arrived')
                 continue
             if task.car:
-                path = self.car_path(task, view, entry['cost'], (gx, gy), goal, latest or pose)
+                path = self.car_path(task, view, entry['cost'], (gx, gy), goal, latest or pose,
+                                     entry.get('closed'))
                 if path is None:
                     # No manoeuvre leads there: give the place up, as a zone that cannot be approached.
                     if patrol:
@@ -1931,12 +1938,13 @@ class Explorer:
             self.mark('publish')
 
     # --- Car-like robots: route ---------------------------------------------
-    def car_path(self, task, grid, cost, goal, goal_cell, pose):
+    def car_path(self, task, grid, cost, goal, goal_cell, pose, closed=None):
         """Path of a car-like robot to `goal` (x, y): the route it already follows while
         that one still holds, else a new one. None when no manoeuvre leads there.
-        pose: (x, y, z, yaw, ...) of the middle of the robot."""
+        pose: (x, y, z, yaw, ...) of the middle of the robot.
+        closed: the cells where the other robots stand (car_cost)."""
         x, y, z, yaw = pose[:4]
-        opened = car_cost(grid, cost, x, y)
+        opened = car_cost(grid, cost, x, y, closed)
         follower = task.follower
         if follower is None or not self.route_holds(task, follower, goal, opened, grid):
             follower = self.new_route(task, grid, opened, goal, goal_cell, (x, y, yaw))
@@ -2046,7 +2054,8 @@ class Explorer:
                 # A route to a zone is kept while its goal moves a little. A point given by
                 # hand is where the robot must stand: another cell, another route.
                 task.follower = None
-            path = self.car_path(task, grid, search['cost'], (gx, gy), goal, latest or pose)
+            path = self.car_path(task, grid, search['cost'], (gx, gy), goal, latest or pose,
+                                 search.get('closed'))
             if path is None:
                 # No manoeuvre leads there on this map: the next one may open a way, and
                 # the patience above ends the wait.
