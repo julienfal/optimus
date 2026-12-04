@@ -39,7 +39,7 @@
       "frame": "scout/odom",
       "base_frame": "scout/base_link",
       "body": "scout_2",
-      "body_radius_m": 0.5,
+      "body_radius_m": 0.4,
       "aligned": true,
       "alignment": [
         0,
