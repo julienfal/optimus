@@ -242,6 +242,51 @@ LOCATE_MIN_MATCH = 0.5       # share of the robot's obstacle cells that must lan
 LOCATE_MARGIN = 0.1          # ... and what that share must have over any other place
 LOCATE_ELSEWHERE_M = 1.5     # another place: this far from the best one, or turned by more than
 LOCATE_ELSEWHERE_DEG = 10.0
+# Two places as good as each other (a balustrade whose posts come back every 1.5 m gave
+# 95 % and 95 %, 4 Dec 2026): the place is the one where each robot sees the other.
+# "Sees": something stands now where the other robot would be, which the other robot's own
+# map does not hold there (its body is on no map of its own; the wall beside it is on both).
+LOCATE_SIGHT_M = 0.6         # this close to where the other robot would stand
+LOCATE_SIGHT_CELLS = 3       # in this many cells (of CHECK_CELL_M) at least, on each of the two maps
+LOCATE_SIGHT_S = 5.0         # found this recently
+LOCATE_BODY_M = 0.85         # what a map holds this close to the other robot's place is that robot, not a wall
+LOCATE_TIES = 80             # places looked at: the best one and those within LOCATE_MARGIN of it,
+LOCATE_SIGHT_APART_M = 0.75  # ... one every so far (a place one post further is 1.4 to 1.5 m away),
+LOCATE_SIGHT_SAME_M = 1.0    # two of them closer than this where the robots see each other: one place
+LOCATE_SIGHT_POLISH_M = 0.3  # how far the polish may move such a place (1 m would take it to the next post)
+
+
+def standing_now(columns):
+    """Integer cells (x, y) where a robot finds something standing at this moment (columns
+    7 and 8 of a column table; none in a table that has no such columns)."""
+    if columns.shape[1] < 9:
+        return np.zeros((0, 2), dtype=np.int32)
+    now = (columns[:, 7] >= OBSTACLE_SCORE) & (columns[:, 8] <= LOCATE_SIGHT_S)
+    return columns[now, :2].astype(np.int32)
+
+
+def sees_each_other(coarse, centre, mine, mine_now, theirs, theirs_now, step=0.25):
+    """True when, the map of the other robot moved by `coarse`, each robot finds the other
+    one standing. mine, theirs: obstacle cell centres (N×2, metres) of the reference map
+    and of the other one (already moved by the first guess); *_now: those found at this
+    moment. `centre`: where the reference robot stands, the other one too before `coarse`."""
+    turn, shift = coarse[:2, :2], coarse[:2, 3]
+    centre = np.asarray(centre[:2], dtype=np.float64)
+    stands = turn @ centre+shift
+    placed, placed_now = theirs @ turn.T+shift, theirs_now @ turn.T+shift
+
+    def unexplained(now, at, others, their_own):
+        near = now[np.hypot(now[:, 0]-at[0], now[:, 1]-at[1]) < LOCATE_SIGHT_M]
+        # What the other map holds around: not what it sees of the first robot itself
+        # (two robots that nearly touch: the body of one would explain the body of the other).
+        around = others[np.hypot(others[:, 0]-their_own[0], others[:, 1]-their_own[1]) >= LOCATE_BODY_M]
+        if not len(near) or not len(around):
+            return len(near)
+        gap, _ = cKDTree(around).query(near, k=1)
+        return int((gap > 1.5*step).sum())          # as far as the search lets two walls lie apart
+
+    return unexplained(mine_now, stands, placed, centre) >= LOCATE_SIGHT_CELLS \
+        and unexplained(placed_now, centre, mine, stands) >= LOCATE_SIGHT_CELLS
 
 
 def locate(reference, other, guess, centre, cell=0.25):
@@ -252,13 +297,14 @@ def locate(reference, other, guess, centre, cell=0.25):
     reference, other: elevation column tables in cells of `cell`. guess: the 4×4 move that
     puts the robot of `other` on the robot of `reference` (same place: the search starts
     from "they stand together"); centre: (x, y) of that place.
-    → None while a map holds too little, else dict(move, match, second, yaw_deg, shift_m):
-    match is the share of the obstacle cells of `other` that land on an obstacle of
+    → None while a map holds too little, else dict(move, match, second, yaw_deg, shift_m,
+    seen): match is the share of the obstacle cells of `other` that land on an obstacle of
     `reference` at the best place, second the same at the best place elsewhere (farther
     than LOCATE_ELSEWHERE_M or turned by more than LOCATE_ELSEWHERE_DEG). `move` (4×4,
     `guess` included) is None unless the best place is a clear one: a hall that looks the
     same turned round, or two maps with little in common, give no place at all rather
-    than a wrong one."""
+    than a wrong one. Between places as good as each other, the only one where the two
+    robots see each other is kept (`seen` True, sees_each_other); none or several: no place."""
     step = CHECK_CELL_M
     obstacles, known = cells_of(reference)
     obstacles, known = regrid(obstacles, cell), regrid(known, cell)
@@ -295,23 +341,71 @@ def locate(reference, other, guess, centre, cell=0.25):
             continue
         product = np.fft.irfft2(spectrum*np.conj(np.fft.rfft2(grid)), s=(size, size))
         blocks[k] = product[np.ix_(window, window)]/count
+
+    def elsewhere(best, a, b):
+        """For each heading, the shifts that are another place than (best, a, b): at
+        another heading all of them, at this one those somewhere else."""
+        turned = np.abs((np.degrees(yaws-yaws[best])+180.0) % 360.0-180.0)
+        away = np.hypot((shifts-shifts[a])[:, None], (shifts-shifts[b])[None, :])*step > LOCATE_ELSEWHERE_M
+        return turned > LOCATE_ELSEWHERE_DEG, away
+
+    def best_elsewhere(best, a, b):
+        other_heading, away = elsewhere(best, a, b)
+        second = 0.0
+        for k in range(len(yaws)):
+            block = blocks[k] if other_heading[k] else blocks[k][away]
+            second = max(second, float(block.max()))
+        return second
+
     best, a, b = np.unravel_index(int(np.argmax(blocks)), blocks.shape)
     match = float(blocks[best, a, b])
-    # The best place elsewhere: at another heading, or at this one but somewhere else.
-    turned = np.abs((np.degrees(yaws-yaws[best])+180.0) % 360.0-180.0)
-    away = np.hypot((shifts-shifts[a])[:, None], (shifts-shifts[b])[None, :])*step > LOCATE_ELSEWHERE_M
-    second = 0.0
-    for k in range(len(yaws)):
-        block = blocks[k] if turned[k] > LOCATE_ELSEWHERE_DEG else blocks[k][away]
-        second = max(second, float(block.max()))
-    coarse = about(float(yaws[best]), anchor, (shifts[b]*step, shifts[a]*step))
-    result = dict(move=None, match=match, second=second, yaw_deg=0.0, shift_m=0.0)
-    if match < LOCATE_MIN_MATCH or match-second < LOCATE_MARGIN:
+    second = best_elsewhere(best, a, b)
+    result = dict(move=None, match=match, second=second, yaw_deg=0.0, shift_m=0.0, seen=False)
+    if match < LOCATE_MIN_MATCH:
         return result
+    if match-second < LOCATE_MARGIN:
+        # Places as good as each other: the one where each robot sees the other, if it is the only one.
+        mine = (obstacles+0.5)*step
+        mine_now = (regrid(standing_now(reference), cell)+0.5)*step
+        theirs_now = (regrid(standing_now(other), cell)+0.5)*step
+        if not len(mine_now) or not len(theirs_now):
+            return result
+        theirs_now = theirs_now @ guess[:2, :2].T+guess[:2, 3]
+
+        def apart(first, other):
+            """(degrees, metres) between two places (heading index, shift indices)."""
+            turned = abs((math.degrees(yaws[first[0]]-yaws[other[0]])+180.0) % 360.0-180.0)
+            return turned, math.hypot(shifts[first[1]]-shifts[other[1]], shifts[first[2]]-shifts[other[2]])*step
+
+        left, seen = blocks.copy(), []
+        for _ in range(LOCATE_TIES):
+            k, i, j = np.unravel_index(int(np.argmax(left)), left.shape)
+            if left[k, i, j] < max(LOCATE_MIN_MATCH, match-LOCATE_MARGIN):
+                break
+            place = about(float(yaws[k]), anchor, (shifts[j]*step, shifts[i]*step))
+            if sees_each_other(place, centre, mine, mine_now, theirs, theirs_now, step):
+                # The same robot seen from the place next door counts once (the best score first).
+                if not any(turned <= LOCATE_ELSEWHERE_DEG and gap < LOCATE_SIGHT_SAME_M
+                           for turned, gap in (apart((k, i, j), other) for other in seen)):
+                    seen.append((k, i, j))
+            turned = np.abs((np.degrees(yaws-yaws[k])+180.0) % 360.0-180.0)
+            near = np.hypot((shifts-shifts[i])[:, None], (shifts-shifts[j])[None, :])*step <= LOCATE_SIGHT_APART_M
+            for n in np.flatnonzero(turned <= LOCATE_ELSEWHERE_DEG):      # not looked at twice
+                left[n][near] = 0
+        else:
+            return result                                 # more such places than were looked at
+        if len(seen) != 1:
+            return result
+        best, a, b = seen[0]
+        match, second = float(blocks[best, a, b]), best_elsewhere(best, a, b)
+        result.update(match=match, second=second, seen=True)
+    coarse = about(float(yaws[best]), anchor, (shifts[b]*step, shifts[a]*step))
     placed = theirs @ coarse[:2, :2].T+coarse[:2, 3]
     stands = coarse[:2, :2] @ np.asarray(centre[:2], dtype=np.float64)+coarse[:2, 3]
     move = coarse
-    fine = register(obstacles, known, placed, stands, step, max_shift_m=1.0, max_yaw_deg=3.0)
+    # A place told apart by sight has neighbours that fit as well: the polish stays on it.
+    polish_m = LOCATE_SIGHT_POLISH_M if result['seen'] else 1.0
+    fine = register(obstacles, known, placed, stands, step, max_shift_m=polish_m, max_yaw_deg=3.0)
     if fine is not None and fine['match'] >= match-0.05:
         move = about(fine['yaw'], fine['centre'], (fine['dx'], fine['dy'])) @ coarse
     there = move[:2, :2] @ np.asarray(centre[:2], dtype=np.float64)+move[:2, 3]

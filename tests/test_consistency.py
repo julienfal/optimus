@@ -184,6 +184,89 @@ class LocateTests(unittest.TestCase):
         self.assertIsNone(found['move'])
         self.assertIsNone(C.locate(columns_of(hall), columns_of(hall[:60]), np.eye(4), (4.0, 2.0)))
 
+    # A gallery whose posts come back every 1.5 m: seen from inside, it is the same 1.5 m
+    # further (the balustrade of the hall, 4 Dec 2026: 95 % at two places, no place kept).
+    PATROL, SCOUT, SCOUT_YAW = (10.2, 2.4), (13.6, 1.0), math.radians(150.0)
+
+    def gallery(self):
+        parts = [wall((0, 0), (30, 0)), wall((0, 6), (30, 6)), wall((0, 0), (0, 6)), wall((30, 0), (30, 6))]
+        for k in range(1, 20):
+            parts.append(wall((1.5*k-0.1, 4.0), (1.5*k+0.1, 4.0)))
+        return np.vstack(parts)
+
+    def body(self, at, length=0.9, width=0.7):
+        """The outline of a robot standing at `at`, as a LiDAR finds it."""
+        x, y = at
+        a, b = length/2, width/2
+        return np.vstack([wall((x-a, y-b), (x+a, y-b)), wall((x+a, y-b), (x+a, y+b)),
+                          wall((x+a, y+b), (x-a, y+b)), wall((x-a, y+b), (x-a, y-b))])
+
+    def seen_now(self, points):
+        """A column table where everything is found at this moment, walls included."""
+        table = columns_of(points)
+        table[:, 7] = 5
+        return table
+
+    def gallery_maps(self, patrol_sees=(), scout_sees=()):
+        """(map of the Patrol, map of the Scout in its own frame, first guess): the Scout
+        knows the gallery 8 m around; each map also holds the bodies listed, where they stand."""
+        gallery = self.gallery()
+        around = gallery[np.hypot(gallery[:, 0]-self.SCOUT[0], gallery[:, 1]-self.SCOUT[1]) < 8.0]
+        mine = np.vstack([gallery]+[self.body(at) for at in patrol_sees])
+        theirs = np.vstack([around]+[self.body(at) for at in scout_sees])
+        other = self.seen_now(self.seen_from(theirs, self.SCOUT_YAW, *self.SCOUT))
+        return self.seen_now(mine), other, C.about(0.0, (0.0, 0.0), self.PATROL)
+
+    def test_a_gallery_that_repeats_gives_no_place_by_the_maps_alone(self):
+        mine, other, guess = self.gallery_maps()
+        found = C.locate(mine, other, guess, self.PATROL)
+        self.assertIsNone(found['move'])
+        self.assertGreater(found['match'], 0.9)
+        self.assertGreater(found['second'], found['match']-C.LOCATE_MARGIN)     # walls seen by both are no sighting
+
+    def test_places_as_good_as_each_other_are_told_apart_by_the_robots_seeing_each_other(self):
+        mine, other, guess = self.gallery_maps(patrol_sees=[self.SCOUT], scout_sees=[self.PATROL])
+        found = C.locate(mine, other, guess, self.PATROL)
+        self.assertIsNotNone(found['move'], found)
+        self.assertTrue(found['seen'])
+        move = found['move']
+        self.assertAlmostEqual(math.remainder(math.atan2(move[1, 0], move[0, 0])-self.SCOUT_YAW, 2*math.pi), 0.0,
+                               delta=math.radians(2.5))
+        np.testing.assert_allclose(move[:2, 3], self.SCOUT, atol=0.3)
+        # Without what the robots find now (a table of 7 columns), nothing tells the places apart.
+        self.assertIsNone(C.locate(mine[:, :7], other[:, :7], guess, self.PATROL)['move'])
+
+    def test_one_robot_seeing_the_other_is_not_enough(self):
+        for sees in (dict(patrol_sees=[self.SCOUT]), dict(scout_sees=[self.PATROL])):
+            mine, other, guess = self.gallery_maps(**sees)
+            self.assertIsNone(C.locate(mine, other, guess, self.PATROL)['move'], sees)
+
+    def test_two_places_where_the_robots_would_see_each_other_give_no_place(self):
+        # Someone stands 1.5 m further along the gallery, next to each robot.
+        further = (self.SCOUT[0]+1.5, self.SCOUT[1])
+        behind = (self.PATROL[0]-1.5, self.PATROL[1])
+        mine, other, guess = self.gallery_maps(patrol_sees=[self.SCOUT, further], scout_sees=[self.PATROL, behind])
+        found = C.locate(mine, other, guess, self.PATROL)
+        self.assertIsNone(found['move'], found)
+
+    def test_robots_that_nearly_touch_still_see_each_other(self):
+        # 0.85 m between their centres, as on 4 Dec 2026: the body of one must not pass for
+        # what the other map holds beside the other.
+        scout = (self.PATROL[0]+0.75, self.PATROL[1]-0.45)
+        gallery = self.gallery()
+        around = gallery[np.hypot(gallery[:, 0]-scout[0], gallery[:, 1]-scout[1]) < 8.0]
+        mine = self.seen_now(np.vstack([gallery, self.body(scout, 0.5, 0.4)]))
+        theirs = np.vstack([around, self.body(self.PATROL, 0.5, 0.4)])
+        other = self.seen_now(self.seen_from(theirs, self.SCOUT_YAW, *scout))
+        found = C.locate(mine, other, C.about(0.0, (0.0, 0.0), self.PATROL), self.PATROL)
+        self.assertIsNotNone(found['move'], found)
+        np.testing.assert_allclose(found['move'][:2, 3], scout, atol=0.3)
+
+    def test_what_was_found_long_ago_is_no_sighting(self):
+        mine, other, guess = self.gallery_maps(patrol_sees=[self.SCOUT], scout_sees=[self.PATROL])
+        mine[:, 8] = 60.0            # the Patrol's map is a minute old everywhere
+        self.assertIsNone(C.locate(mine, other, guess, self.PATROL)['move'])
+
 
 class MonitorTests(unittest.TestCase):
     def run_jump(self, jump, cell=0.25):

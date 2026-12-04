@@ -2169,9 +2169,10 @@ class Explorer:
             heading = pose[3]+math.atan2(move[1, 0], move[0, 0])-anchor[3]
             degrees = math.degrees((heading+math.pi) % (2*math.pi)-math.pi)
             self.locating = {key: value for key, value in self.locating.items() if key != robot}
+            why = ' ; départagée : chaque robot voit l’autre à cet endroit' if found.get('seen') else ''
             return move, (f"place trouvée d'après les deux cartes, sans mesure : {ahead:.2f} m devant {name}, "
                           f"{left:+.2f} m à sa gauche, cap {degrees:+.0f}° ({found['match']*100:.0f} % en commun, "
-                          f"{found['second']*100:.0f} % au mieux ailleurs) — soit \"offset\": [{ahead:.2f}, {left:.2f}, {degrees:.1f}]")
+                          f"{found['second']*100:.0f} % au mieux ailleurs{why}) — soit \"offset\": [{ahead:.2f}, {left:.2f}, {degrees:.1f}]")
         if self.locating.get(robot) != said:
             self.locating = {**self.locating, robot: said}
             worker.note(said)

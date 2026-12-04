@@ -117,7 +117,19 @@ commune demande donc trois choses.
    la ligne affichée donne l'`"offset"` équivalent, à recopier si on veut le figer. Poser
    les robots près l'un de l'autre aide : ils voient alors les mêmes choses. Une halle qui
    se répète (des poteaux tous les 1,5 m) ou qui se ressemble une fois retournée ne donne
-   pas de place nette : donner alors `"offset"`. Tant qu'un robot n'est pas placé, sa carte
+   pas de place nette par les cartes seules (le 4 déc. 2026, le long de la balustrade : 95 %
+   et 95 %). Les places aussi bonnes l'une que l'autre (à moins de 10 points de la meilleure,
+   regardées tous les 0,75 m) sont alors départagées par la vue : est gardée la seule où
+   chaque robot voit l'autre, c'est-à-dire où chacune des deux cartes tient à l'instant
+   (trouvé depuis moins de 5 s) trois cases au moins de quelque chose debout à moins de
+   0,6 m de la place de l'autre robot, que la carte de l'autre n'a pas (son propre corps
+   n'est sur aucune carte à lui ; le mur d'à côté est sur les deux). Aucune telle place, ou
+   plusieurs : rien n'est posé, comme avant. La ligne affichée dit alors « départagée :
+   chaque robot voit l'autre à cet endroit », et l'affinage reste à 0,3 m (à 1 m il glissait
+   jusqu'au poteau suivant). Limite : si les robots ne se voient pas et que deux personnes se
+   tiennent juste aux endroits qu'il faut près de chacun, une mauvaise place passerait ; elle
+   serait de celles que les cartes ne distinguent pas, et la ligne affichée permet de la
+   contrôler sur la page. Sinon donner `"offset"`. Tant qu'un robot n'est pas placé, sa carte
    n'entre pas dans la carte commune. Essayé en simulation (deux robots à 12 m : placé à
    0,1 m du vrai après 30 s) et, hors ligne, sur les deux cartes réelles du 3 déc. 2026
    (robots à 6 m, face à face) : la bonne place arrive en tête (58 %), mais une autre,
