@@ -39,6 +39,7 @@
       "frame": "scout/odom",
       "base_frame": "scout/base_link",
       "body": "scout_2",
+      "body_radius_m": 0.5,
       "aligned": true,
       "alignment": [
         0,
@@ -46,8 +47,7 @@
         0
       ],
       "beside": {
-        "robot": "patrol",
-        "offset": [12.17, 0.27, 20.4]
+        "robot": "patrol"
       },
       "min_range_m": 0.7,
       "sensor_height_m": 0.41,
