@@ -182,7 +182,11 @@ La même scène, où la page conduit les deux robots : un robot choisi, puis **E
   revient avec sa carte (`task` dans l'en-tête de `/api/shared/<id>`). **Effacer la carte**
   lui est passé aussi (`reset`) : sa carte et son trajet vivent chez lui, et sans cela ils
   reviendraient tels quels deux secondes après. Son `reset` efface toutes les cartes qu'il
-  tient ; une exploration active chez lui reprend d'elle-même sur la nouvelle carte. Son Optimus doit
+  tient. Une carte effacée ne met jamais un robot en mouvement : un robot qui explorait
+  continue (il attend les premiers scans), un robot arrêté à la main ou envoyé à un point
+  reste arrêté où il est. Un robot distant qui ne bougeait pas reçoit en plus un `park`
+  juste après le `reset` (un Optimus d'avant le 4 décembre 2026 levait l'arrêt en effaçant
+  sa carte, et le robot repartait si son exploration était restée active). Son Optimus doit
   compter la machine d'ici parmi ses `OPTIMUS_OPERATORS`. Le point d'un `goto` est passé
   tel quel : le repère commun est celui de ce robot (pas d'`alignment` sur lui).
 - **L'autre robot** (`cmd_vel_topic`, `explore`) est conduit d'ici, sur la carte commune.

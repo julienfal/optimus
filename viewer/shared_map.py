@@ -270,8 +270,16 @@ class RemoteWorker(RobotWorker):
         it only the copy here is dropped, and the same map and trail come back with the
         next answer."""
         super().reset_map()
-        if self.can_order:
-            self.order('reset')
+        if not self.can_order:
+            return
+        with self.state_lock:
+            was_busy = bool((self.remote_task or {}).get('busy'))
+        self.order('reset')
+        if not was_busy:
+            # A wiped map must not set a robot in motion. An Optimus older than 4 Dec 2026
+            # takes a "park" back at its reset, and its robot leaves if its exploration was
+            # left active: said again here, it stays where it stands.
+            self.order('park')
 
     def order(self, action, **details):
         """Pass an order on to the Optimus that drives this robot: 'explore', 'park',

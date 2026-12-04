@@ -417,6 +417,24 @@ class OrderTests(unittest.TestCase):
             self.assertIsNone(task.manual)
         self.assertEqual((fleet.active, task.status), (False, 'paused'))
 
+    def test_a_wiped_map_never_sets_a_robot_in_motion(self):
+        fleet, task = self.fleet, self.task
+        fleet.workers, fleet.generation, fleet.map_version = {}, 0, 0     # what a reset wipes
+        fleet.sectors, fleet.summary = None, {}
+        fleet.start()                                                     # the fleet explores
+        fleet.park('a')                                                   # this robot stopped by hand
+        self.assertTrue(fleet.reset())
+        self.assertEqual((fleet.active, task.manual['held'], task.status), (True, 'parked', 'parked'))
+        fleet.goto('a', 7.0, 0.0)                                         # heading for a point of the old map
+        self.assertTrue(fleet.reset())
+        self.assertEqual((task.manual['held'], task.manual['target'], task.status), ('parked', None, 'parked'))
+        fleet.explore('a')                                                # exploring: it carries on, from nothing
+        self.assertTrue(fleet.reset())
+        self.assertEqual((fleet.active, task.manual, task.status), (True, None, 'waiting'))
+        fleet.stop()
+        self.assertTrue(fleet.reset())
+        self.assertEqual((fleet.active, task.manual, task.status), (False, None, 'paused'))
+
 
 class ObstacleTests(unittest.TestCase):
     """Obstacle evidence of the elevation columns (native)."""

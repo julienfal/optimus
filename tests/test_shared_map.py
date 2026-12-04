@@ -361,8 +361,14 @@ class PassedOnOrderTests(unittest.TestCase):
         while not remote.trail and remote.pose is None and time.monotonic() < deadline:
             time.sleep(0.02)
         self.posted.clear()
-        self.assertTrue(explorer.reset())
+        self.assertTrue(explorer.reset())                             # the robot is said busy: it carries on
         self.assertEqual(self.orders(), [('http://robot:8090/api/explore', 'reset', 'far')])
+        with remote.state_lock:
+            remote.remote_task = dict(remote.remote_task or {}, busy=False)
+        self.posted.clear()
+        self.assertTrue(explorer.reset())                             # stopped: it must stay so
+        self.assertEqual(self.orders(), [('http://robot:8090/api/explore', 'reset', 'far'),
+                                         ('http://robot:8090/api/explore', 'park', 'far')])
 
     def test_nothing_is_ever_posted_without_the_scenes_leave(self):
         explorer, remote = self.explorer(command=False)

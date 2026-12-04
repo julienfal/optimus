@@ -1625,15 +1625,22 @@ class Explorer:
         return True
 
     def reset(self):
-        """Wipe the maps of every robot and all that was remembered about them. An
-        exploration under way carries on, from nothing: the robots stop until the
-        first scans have drawn a new map."""
+        """Wipe the maps of every robot and all that was remembered about them. A wiped
+        map never sets a robot in motion: an exploration under way carries on, from nothing
+        (the robots stop until the first scans have drawn a new map), and a robot under an
+        order given by hand stays where it stands, stopped."""
         print('cartes réinitialisées à la demande', flush=True)
+        # Before the maps go: a robot stopped by hand must stay stopped (with the fleet
+        # exploring, taking its order back would send it off), and a point picked on a map
+        # that is gone is no longer a place to drive to.
+        held = [task.id for task in self.tasks.values() if task.manual is not None or task.step is not None]
         for worker in self.workers.values():
             worker.reset_map()
         for task in self.tasks.values():
-            task.manual = None       # the point had been picked on a map that is gone
-            task.set_plan('waiting' if self.active else 'paused')
+            if task.id in held:
+                self.park(task.id)
+            else:
+                task.set_plan('waiting' if self.active else 'paused')
             task.arrived, task.best, task.history = 0, None, []
             task.follower = None
         with self.lock:
