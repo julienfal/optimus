@@ -365,9 +365,10 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in SCENES:
                     raise KeyError(name)
                 action = functools.partial(switch_scene, name)
-            elif body.get('action') in ('goto', 'release', 'explore', 'park'):
+            elif body.get('action') in ('goto', 'release', 'explore', 'park', 'gate'):
                 # One robot: sent to a point of the map by hand, handed back to the fleet,
-                # set to explore, or stopped where it stands.
+                # set to explore, stopped where it stands, or driven through the door it faces
+                # (gate: a motion order, exploration/gate.py).
                 robot = body['robot']
                 if not isinstance(robot, str):
                     raise ValueError(robot)

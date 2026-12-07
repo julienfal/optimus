@@ -1478,6 +1478,7 @@ $('order-explore').onclick = () => { if (selected) { setMode('explore'); command
 $('order-park').onclick = () => { if (selected) command('park', {robot: selected}); };
 // Back to where it started from (the small house on the map): the picked robot, or all of them.
 $('order-home').onclick = () => { if (selected) { setMode('explore'); command('home', {robot: selected}); } };
+$('order-gate').onclick = () => { if (selected) { setMode('explore'); command('gate', {robot: selected}); } };
 $('home').onclick = () => { setMode('explore'); command('home'); };
 $('heat-toggle').onclick = () => {
   heatShown = !heatShown;

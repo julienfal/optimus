@@ -12,6 +12,7 @@
     "body_radius_m": 0.40,
     "robot_radius_m": 0.65,
     "width_m": 0.745,
+    "length_m": 0.98,
     "safety_m": 0.10,
     "max_step_m": 0.10,
     "reverse_speed_mps": 0.25

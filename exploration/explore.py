@@ -66,6 +66,7 @@ import project  # noqa: F401 — vendor/ on the path, for SciPy
 from scipy import ndimage
 from exploration.deadman import Deadman
 from exploration import car
+from exploration import gate as gate_crossing
 from exploration.car_planner import FORWARD, REVERSE, CarMap, body_cost, plan_route
 from exploration.sectors import Sectors
 from perception import consistency
@@ -165,6 +166,8 @@ STEP_DONE_M = 0.03               # it is over this close to the distance asked f
 STEP_TURN_DONE_RAD = 0.04        # ... and its turn this close to the angle (about 2°)
 STEP_TURN_LEAST_RPS = 0.25       # slower than this, a robot does not turn at all
 STEP_PATIENCE_S = 45.0           # wall time after which a move that cannot end is dropped
+GATE_PATIENCE_S = 150.0          # a door crossing (Explorer.gate) that cannot end is dropped after this long
+CAR_LENGTH_M = 0.98              # default length of a car-like body (AgileX Hunter 2.0), for the door crossing
 
 
 # --- Robot bodies --------------------------------------------------------------------
@@ -1608,6 +1611,30 @@ class Explorer:
         task.step = move
         return True
 
+    def gate(self, robot):
+        """Drive a car-like robot through the door it faces, centred (exploration/gate.py):
+        the door is found on the live scan, the robot lines up on its axis, and goes
+        through only if it fits, else backs up and comes again. A motion order like `goto`.
+        The robot must stand roughly in front of the door (0.5 to 3 m before it, within
+        25 degrees of its axis). Afterwards it stays put, as after `park`. False for a
+        robot this program may not drive, or that is not car-like."""
+        task = self.tasks.get(robot)
+        if task is None or not task.car or task.body['width_m'] is None:
+            return False
+        self.remember_home(robot)
+        self.park(robot)
+        settings = task.worker.config
+        turn_radius = settings.get('turn_radius_m', CAR_TURN_RADIUS_M)
+        crossing = gate_crossing.Crossing(
+            width_m=task.body['width_m'], length_m=settings.get('length_m', CAR_LENGTH_M),
+            axle_to_centre_m=settings.get('axle_to_centre_m', CAR_AXLE_TO_CENTRE_M),
+            full_lock_radius_m=settings.get('full_lock_radius_m', turn_radius),
+            wheelbase_m=settings.get('wheelbase_m'), steer_at_rest=settings.get('steer_at_rest', False),
+            lidar_behind_centre_m=settings.get('lidar_behind_centre_m', 0.275))
+        task.step = dict(gate=crossing, text=crossing.text, turn=0.0, distance=0.0, turned=0.0, yaw=None,
+                         start=None, deadline=None, next=[])
+        return True
+
     def release(self, robot):
         """Take back an order given by hand: the robot explores again with the others,
         or stops if the fleet is not exploring."""
@@ -2577,6 +2604,8 @@ class Explorer:
         """A short move asked for by hand (`step`): the turn first, then the straight
         line, both measured on the robot's odometry."""
         config, worker, source = self.config, task.worker, task.worker.source
+        if step.get('gate') is not None:
+            return self.drive_gate(task, step, dt)
         if step['deadline'] is None:
             step['deadline'] = time.monotonic()+STEP_PATIENCE_S
         if time.monotonic() > step['deadline']:
@@ -2638,6 +2667,54 @@ class Explorer:
         # a yaw rate at this speed would be a sharp turn of its wheels).
         drift = (heading-yaw+math.pi) % (2*math.pi)-math.pi
         self.send(task, speed*direction, 0.0 if task.car else float(np.clip(1.5*drift, -0.3, 0.3)))
+
+    def drive_gate(self, task, step, dt):
+        """A door crossing asked for by hand (Explorer.gate): the commands come from
+        exploration/gate.py, which reads the robot's pose and the returns of the last scan
+        that stand at the height of its body."""
+        worker, source = task.worker, task.worker.source
+        crossing = step['gate']
+        if step['deadline'] is None:
+            step['deadline'] = time.monotonic()+GATE_PATIENCE_S
+        if time.monotonic() > step['deadline']:
+            task.step = None
+            return self.halt(task)
+        pose = source.latest_pose()
+        if pose is None or pose[5] > 2.0:
+            return self.halt(task, 'nopose')
+        x, y, z, yaw, stamp, _ = pose
+        with worker.state_lock:
+            scan_age = None if worker.completed_at is None else time.monotonic()-worker.completed_at
+            scan, scan_stamp = worker.scan_bytes, worker.scan_stamp
+        if scan_age is None or scan_age > 6.0 or scan_stamp is None or stamp-scan_stamp > 1.5 or len(scan) < 16:
+            return self.halt(task, 'nolidar')
+        cloud = np.frombuffer(scan, dtype=np.float32).reshape(-1, 4)
+        base = float(worker.cache.ground_at([[x, y]], 3.0)[0])
+        base = z-0.3 if math.isnan(base) else base
+        low, high = body_band(task.body)
+        height = cloud[:, 2]-base
+        standing = cloud[(cloud[:, 3] != GROUND_CLASS) & (height > low) & (height < high)]
+        points = standing[:, :2].astype(np.float64)
+        frame = getattr(worker, 'frame', None)
+        frame = None if frame is None else np.asarray(frame).tobytes()
+        linear, angular, state = crossing.update((x, y, yaw), points, scan_stamp, frame, dt)
+        step['text'] = crossing.text
+        with task.lock:
+            task.driver_status = None
+        if state == 'end':
+            task.step = None
+            if task.manual:
+                task.manual['point'] = (x, y)
+            task.silent = 15
+            return self.halt(task)
+        if state == 'waiting':
+            return self.halt(task)
+        if state == 'steering':
+            return self.send(task, 0.0, angular)      # the wheels turn at rest, before the leg
+        sent = car.ramp(task.command[0], linear, CAR_ACCELERATION_MPS2*dt, CAR_DECELERATION_MPS2*dt)
+        if linear == 0.0 or sent == 0.0:
+            return self.send(task, 0.0, 0.0)
+        self.send(task, sent, angular*sent/linear)
 
     # --- Car-like robots: driving -------------------------------------------
     def give_way(self, task, in_the_way, now):
