@@ -229,15 +229,26 @@ class BodyTests(unittest.TestCase):
         scene = load_scene(Path(__file__).parents[1] / 'robots.patrol.json')
         return scene['robots'][0], scene['exploration']
 
-    def test_the_patrol_s_circles_cover_its_body(self):
-        robot, _ = self.patrol_settings()
+    def test_the_patrol_plans_with_circles_smaller_than_its_body(self):
+        """Since 7 Dec 2026 (operator: a door of 0.90 m must be passable) the Patrol's scene
+        plans with circles of 0.35 m, which no longer cover its chassis: a corner lies up
+        to 5 cm outside them, a side 2.25 cm. On a grid of 0.125 m the map cannot tell
+        such a door from a gap that is too narrow; what keeps the chassis off the jambs is
+        the live corridor, wider than the chassis."""
+        robot, exploration = self.patrol_settings()
         radius = robot['body_radius_m']
         centres = robot['body_circles_m']
         rear = robot['axle_to_centre_m'] - BODY_LENGTH_M / 2
+        outside = 0.0
         for along in np.linspace(rear, rear + BODY_LENGTH_M, 50):
             for aside in np.linspace(-BODY_WIDTH_M / 2, BODY_WIDTH_M / 2, 30):
                 nearest = min(math.hypot(along - centre, aside) for centre in centres)
-                self.assertLessEqual(nearest, radius, (along, aside))
+                outside = max(outside, nearest - radius)
+        self.assertGreater(outside, 0.0)        # the circles do not cover the chassis
+        self.assertLess(outside, 0.06)          # by 5 cm at most
+        from exploration import explore
+        body = explore.robot_body(robot, dict(explore.DEFAULTS, **exploration))
+        self.assertGreater(explore.corridor_half_width_m(body), BODY_WIDTH_M / 2)
 
     def test_one_circle_cannot_enter_an_aisle_that_three_can(self):
         """The aisle the Patrol stood in on 2 Dec 2026, 2 m wide: nowhere to go with one

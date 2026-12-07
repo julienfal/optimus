@@ -171,15 +171,24 @@ class SharedMapTests(unittest.TestCase):
 class MarginTests(unittest.TestCase):
     config = dict(explore.DEFAULTS)
 
-    def test_the_hunter_keeps_its_circles_10_cm_from_obstacles_the_patrol_5(self):
-        """0.40 m circles (the chassis, wheels straight) plus the safety distance: 0.10 m
-        for the model, 0.05 m in the Patrol's own entry (operator, 3 Dec 2026: 0.55 m kept
-        it out of places it fits in)."""
+    def test_the_hunter_keeps_its_circles_10_cm_from_obstacles_the_patrol_passes_a_door(self):
+        """0.40 m circles (the chassis, wheels straight) plus 0.10 m of safety for the model.
+        The Patrol's own entry keeps 0.37 m (operator, 7 Dec 2026: a door of 0.90 m, half of
+        which reads 0.375 m on a grid of 0.125 m, was refused at 0.45 m). That is less than
+        half the chassis (0.3725 m) plus anything: on the map the Patrol may now be sent
+        into a gap it does not fit in, and only the live corridor (0.3925 m each side of its
+        route, test below) stops it there."""
         hunter = robot_body(model('hunter_2'), self.config)
         self.assertAlmostEqual(explore.keep_out_m(hunter), 0.50)
         scene = load_scene(BODIES_FILE.parent / 'robots.patrol.json')
         patrol = robot_body(scene['robots'][0], self.config)
-        self.assertAlmostEqual(explore.keep_out_m(patrol), 0.45)
+        self.assertAlmostEqual(explore.keep_out_m(patrol), 0.37)
+        # a door of 0.90 m on the grid: three cells from its middle to the cell of a jamb
+        self.assertLessEqual(explore.keep_out_m(patrol), 3 * 0.125)
+        # the live corridor stays wider than the chassis, and narrower than half that door
+        corridor = explore.corridor_half_width_m(patrol)
+        self.assertGreater(corridor, 0.745 / 2)
+        self.assertLess(corridor, 0.90 / 2)
 
     def test_the_circles_of_the_hunter_cover_its_chassis(self):
         """Every point of the outline of the chassis (0.98 m by 0.745 m, wheels straight)
@@ -339,7 +348,8 @@ class ModelFileTests(unittest.TestCase):
         patrol = load_scene(scene_file)['robots'][0]
         self.assertEqual(patrol['steering'], 'ackermann')
         self.assertEqual(patrol['body_circles_m'], [-0.02, 0.21, 0.44, 0.67])
-        self.assertEqual(patrol['safety_m'], 0.05)
+        self.assertEqual(patrol['body_radius_m'], 0.35)
+        self.assertEqual(patrol['safety_m'], 0.02)
         self.assertEqual(patrol['height_m'], 1.3)
 
 
