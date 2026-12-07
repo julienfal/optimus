@@ -190,6 +190,22 @@ class GateTests(unittest.TestCase):
                 self.assertFalse(through, (seed, text))
         self.assertGreaterEqual(passed, 11)
 
+    def test_returns_of_the_jambs_do_not_stop_it_and_a_thing_on_the_axis_does(self):
+        """The guard ahead of the bumper: returns 4 cm inside the edges of the strip, abreast
+        of the door, are the jambs (seen on the real Patrol); a thing on the axis half a
+        metre beyond the door stops the robot, at the second scan that shows it."""
+        crossing = gate.Crossing(WIDTH_M, LENGTH_M, AXLE_TO_CENTRE_M, FULL_LOCK_RADIUS_M, wheelbase_m=WHEELBASE_M,
+                                 steer_at_rest=True)
+        crossing.kept = dict(centre=(0.0, 0.0), yaw=0.0, width_m=0.87)
+        axle_along = -0.4 - FRONT_M                    # front bumper 0.4 m before the door
+        jambs = np.array([[0.0, 0.395], [0.05, 0.395], [0.1, -0.395], [0.02, -0.39], [0.08, 0.39]])
+        for stamp in range(4):
+            self.assertFalse(crossing.in_the_way(jambs, axle_along, gate.FORWARD, stamp))
+        thing = np.array([[0.05, 0.0], [0.06, 0.05], [0.05, -0.05], [0.07, 0.1]])
+        self.assertFalse(crossing.in_the_way(thing, axle_along, gate.FORWARD, 10))     # one scan: not yet
+        self.assertTrue(crossing.in_the_way(thing, axle_along, gate.FORWARD, 11))
+        self.assertFalse(crossing.in_the_way(jambs, axle_along, gate.FORWARD, 12))     # gone: it goes on
+
     def test_a_door_too_narrow_is_refused(self):
         """0.78 m for a body of 0.745 m: less than 2 cm each side plus the noise of the edge."""
         text, result, least, through = one_crossing(3, door_m=0.78)

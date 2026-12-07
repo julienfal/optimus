@@ -232,6 +232,10 @@ TRIES = 3
 NO_GATE_SCANS = 30           # scans without a door before giving up (3 s)
 GUARD_REACH_M = 0.5          # nothing may stand this far beyond the bumper, in the strip of the body
 GUARD_SPARE_M = 0.01
+JAMB_NOISE_M = 0.07          # abreast of the door, returns this close to the edges of the strip are the
+JAMB_FROM_M = -0.3           # jambs themselves (range noise, odometry jitter of 1-2 cm, mixed returns of
+JAMB_TO_M = 0.5              # an edge), from here to there along the axis: they are not "in the way"
+GUARD_SCANS = 2              # something is in the way once this many scans in a row show it
 STRAIGHT_WHEELS = 0.08       # 1/m: the wheels count as straight below this curvature
 REPORT_S = 6.0               # the outcome stays on the page this long
 
@@ -261,6 +265,8 @@ class Crossing:
         self.last_stamp = None
         self.frame = None
         self.result = None           # 'done' or 'failed', once over
+        self.in_way_scans = 0        # scans in a row with something in the strip of the body
+        self.guard_stamp = None
         self.report_left = REPORT_S
         self.text = 'Cherche la porte devant le robot'
 
@@ -306,10 +312,19 @@ class Crossing:
         self.seed = (new['centre'][0] - 1.5 * math.cos(new['yaw']), new['centre'][1] - 1.5 * math.sin(new['yaw']),
                      new['yaw'])
 
-    def in_the_way(self, points, axle_along, direction):
-        """True when three returns stand in the strip the body is about to sweep along the
-        axis: ahead of the front bumper going forwards, behind the rear one backing up."""
+    def in_the_way(self, points, axle_along, direction, scan_stamp):
+        """True when something stands in the strip the body is about to sweep along the
+        axis (ahead of the front bumper going forwards, behind the rear one backing up):
+        three returns at least, on GUARD_SCANS scans in a row. Abreast of the door the
+        strip stops JAMB_NOISE_M short of the edges measured: on the real Patrol returns of
+        the jambs lay within 5 cm of the body's strip, and 1-2 cm of jitter put three of
+        them inside, a stop for nothing (7 Dec 2026). What stands in the opening itself
+        narrows the strip measured, and the door is then refused as too narrow."""
+        if scan_stamp == self.guard_stamp:
+            return self.in_way_scans >= GUARD_SCANS       # the same scan: the same answer
+        self.guard_stamp = scan_stamp
         if points is None or len(points) == 0:
+            self.in_way_scans = 0
             return False
         along = ((points[:, 0] - self.kept['centre'][0]) * math.cos(self.kept['yaw'])
                  + (points[:, 1] - self.kept['centre'][1]) * math.sin(self.kept['yaw']))
@@ -319,8 +334,15 @@ class Crossing:
             ahead = (along > axle_along + self.front) & (along < axle_along + self.front + GUARD_REACH_M)
         else:
             ahead = (along < axle_along - self.rear) & (along > axle_along - self.rear - GUARD_REACH_M)
-        inside = np.abs(aside) < self.width / 2 + GUARD_SPARE_M
-        return int((ahead & inside).sum()) >= SUPPORT
+        half = np.full(len(along), self.width / 2 + GUARD_SPARE_M)
+        at_door = (along > JAMB_FROM_M) & (along < JAMB_TO_M)
+        half[at_door] = min(self.width / 2 + GUARD_SPARE_M, self.kept['width_m'] / 2 - JAMB_NOISE_M)
+        inside = np.abs(aside) < half
+        if int((ahead & inside).sum()) >= SUPPORT:
+            self.in_way_scans += 1
+        else:
+            self.in_way_scans = 0
+        return self.in_way_scans >= GUARD_SCANS
 
     def update(self, pose, points, scan_stamp, frame, dt):
         """Command for this cycle.
@@ -391,7 +413,7 @@ class Crossing:
         if state == 'off_route':
             return self.finish('Trop loin de l’axe de la porte — arrêt')
         direction = REVERSE if self.phase == 'back' else FORWARD
-        if self.in_the_way(points, axle_along, direction):
+        if self.in_the_way(points, axle_along, direction, scan_stamp):
             self.text = 'Quelque chose dans l’axe de la porte — attend'
             return 0.0, 0.0, 'waiting'
         if self.phase == 'approach':
